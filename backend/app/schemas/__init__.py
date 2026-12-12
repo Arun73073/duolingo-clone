@@ -16,6 +16,8 @@ from app.schemas.lesson import (
 )
 from app.schemas.user import (
     AchievementSchema,
+    ClaimChestRequest,
+    ClaimChestResponse,
     DailyActivitySchema,
     DailyQuestSchema,
     LeaderboardEntrySchema,
@@ -31,6 +33,8 @@ __all__ = [
     "AchievementSchema",
     "CheckPairRequest",
     "CheckPairResponse",
+    "ClaimChestRequest",
+    "ClaimChestResponse",
     "CompleteLessonResponse",
     "CourseSchema",
     "DailyActivitySchema",

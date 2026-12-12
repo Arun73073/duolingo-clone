@@ -18,8 +18,12 @@ class UserStatsSchema(BaseModel):
     next_heart_in_seconds: Optional[int] = None
     active_course_id: Optional[int] = None
     sound_effects: bool = True
+    spoken_audio: bool = True
+    auto_pronounce: bool = True
+    speech_speed: str = "normal"
     animations_enabled: bool = True
     daily_reminder: bool = True
+    claimed_chest_unit_ids: List[int] = []
 
 
 class AchievementSchema(BaseModel):
@@ -69,8 +73,22 @@ class SettingsUpdateRequest(BaseModel):
     daily_xp_goal: Optional[int] = Field(default=None, ge=10, le=200)
     active_course_id: Optional[int] = None
     sound_effects: Optional[bool] = None
+    spoken_audio: Optional[bool] = None
+    auto_pronounce: Optional[bool] = None
+    speech_speed: Optional[str] = Field(default=None, pattern="^(normal|slow)$")
     animations_enabled: Optional[bool] = None
     daily_reminder: Optional[bool] = None
+
+
+class ClaimChestRequest(BaseModel):
+    unit_id: int
+
+
+class ClaimChestResponse(BaseModel):
+    gems_awarded: int
+    total_gems: int
+    claimed_chest_unit_ids: List[int]
+    message: str
 
 
 class SwitchCourseRequest(BaseModel):

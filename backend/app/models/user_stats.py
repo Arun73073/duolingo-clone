@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Integer
+from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import relationship
 from app.database import Base
 
@@ -28,7 +28,11 @@ class UserStats(Base):
     # Simple learner settings persisted in database
     active_course_id = Column(Integer, ForeignKey("courses.id"), nullable=True)
     sound_effects = Column(Boolean, default=True, nullable=False)
+    spoken_audio = Column(Boolean, default=True, nullable=False)
+    auto_pronounce = Column(Boolean, default=True, nullable=False)
+    speech_speed = Column(String, default="normal", nullable=False)
     animations_enabled = Column(Boolean, default=True, nullable=False)
     daily_reminder = Column(Boolean, default=True, nullable=False)
+    claimed_chests_json = Column(Text, default="[]", nullable=False)
 
     user = relationship("User", back_populates="stats")

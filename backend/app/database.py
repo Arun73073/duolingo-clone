@@ -42,6 +42,30 @@ def ensure_sqlite_columns(target_engine=engine) -> None:
                     "ALTER TABLE user_stats ADD COLUMN animations_enabled BOOLEAN NOT NULL DEFAULT 1"
                 )
             )
+        if "spoken_audio" not in cols:
+            conn.execute(
+                text(
+                    "ALTER TABLE user_stats ADD COLUMN spoken_audio BOOLEAN NOT NULL DEFAULT 1"
+                )
+            )
+        if "auto_pronounce" not in cols:
+            conn.execute(
+                text(
+                    "ALTER TABLE user_stats ADD COLUMN auto_pronounce BOOLEAN NOT NULL DEFAULT 1"
+                )
+            )
+        if "speech_speed" not in cols:
+            conn.execute(
+                text(
+                    "ALTER TABLE user_stats ADD COLUMN speech_speed VARCHAR NOT NULL DEFAULT 'normal'"
+                )
+            )
+        if "claimed_chests_json" not in cols:
+            conn.execute(
+                text(
+                    "ALTER TABLE user_stats ADD COLUMN claimed_chests_json TEXT NOT NULL DEFAULT '[]'"
+                )
+            )
         conn.commit()
 
 

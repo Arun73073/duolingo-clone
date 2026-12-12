@@ -209,13 +209,31 @@ class DuolingoBackendTests(unittest.TestCase):
             json={
                 "daily_xp_goal": 100,
                 "sound_effects": False,
+                "spoken_audio": False,
+                "auto_pronounce": False,
+                "speech_speed": "slow",
                 "animations_enabled": False,
             },
         )
         self.assertEqual(patch_res.status_code, 200)
         self.assertEqual(patch_res.json()["stats"]["daily_xp_goal"], 100)
         self.assertFalse(patch_res.json()["stats"]["sound_effects"])
+        self.assertFalse(patch_res.json()["stats"]["spoken_audio"])
+        self.assertFalse(patch_res.json()["stats"]["auto_pronounce"])
+        self.assertEqual(patch_res.json()["stats"]["speech_speed"], "slow")
         self.assertFalse(patch_res.json()["stats"]["animations_enabled"])
+
+        # Claiming a unit chest awards +15 gems once only
+        unit_id = path_data["units"][0]["id"]
+        chest_res = self.client.post(
+            "/api/users/me/claim-chest", json={"unit_id": unit_id}
+        )
+        self.assertEqual(chest_res.status_code, 200)
+        self.assertEqual(chest_res.json()["gems_awarded"], 15)
+        dup_chest = self.client.post(
+            "/api/users/me/claim-chest", json={"unit_id": unit_id}
+        )
+        self.assertEqual(dup_chest.json()["gems_awarded"], 0)
 
         lb_res = self.client.get("/api/leaderboard")
         self.assertEqual(lb_res.status_code, 200)

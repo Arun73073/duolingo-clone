@@ -1,3 +1,4 @@
+import json
 from datetime import date, timedelta
 from typing import List
 
@@ -10,6 +11,7 @@ from app.models import (
     Course,
     DailyActivity,
     LessonAttempt,
+    Unit,
     User,
     UserAchievement,
     UserSkillProgress,
@@ -18,6 +20,8 @@ from app.models import (
 from app.routers.courses import build_course_summaries
 from app.schemas import (
     AchievementSchema,
+    ClaimChestRequest,
+    ClaimChestResponse,
     DailyActivitySchema,
     DailyQuestSchema,
     LeaderboardEntrySchema,
@@ -140,8 +144,12 @@ def get_my_profile(db: Session = Depends(get_db)):
             next_heart_in_seconds=next_heart_seconds,
             active_course_id=stats.active_course_id,
             sound_effects=stats.sound_effects,
+            spoken_audio=stats.spoken_audio,
+            auto_pronounce=stats.auto_pronounce,
+            speech_speed=stats.speech_speed or "normal",
             animations_enabled=stats.animations_enabled,
             daily_reminder=stats.daily_reminder,
+            claimed_chest_unit_ids=json.loads(stats.claimed_chests_json or "[]"),
         ),
         achievements=achievement_list,
         recent_activity=recent_activity,
@@ -184,6 +192,12 @@ def update_my_settings(
         stats.active_course_id = course.id
     if payload.sound_effects is not None:
         stats.sound_effects = payload.sound_effects
+    if payload.spoken_audio is not None:
+        stats.spoken_audio = payload.spoken_audio
+    if payload.auto_pronounce is not None:
+        stats.auto_pronounce = payload.auto_pronounce
+    if payload.speech_speed is not None:
+        stats.speech_speed = payload.speech_speed
     if payload.animations_enabled is not None:
         stats.animations_enabled = payload.animations_enabled
     if payload.daily_reminder is not None:
@@ -191,6 +205,40 @@ def update_my_settings(
 
     db.commit()
     return get_my_profile(db)
+
+
+@router.post("/users/me/claim-chest", response_model=ClaimChestResponse)
+def claim_unit_chest(
+    payload: ClaimChestRequest, db: Session = Depends(get_db)
+):
+    """Award +15 Gems once per unit when opening a treasure chest node on the path."""
+    user = get_current_user(db)
+    stats = user.stats
+    unit = db.query(Unit).filter(Unit.id == payload.unit_id).first()
+    if not unit:
+        raise HTTPException(status_code=404, detail="Unit not found.")
+
+    claimed_ids = json.loads(stats.claimed_chests_json or "[]")
+    if payload.unit_id in claimed_ids:
+        return ClaimChestResponse(
+            gems_awarded=0,
+            total_gems=stats.gems,
+            claimed_chest_unit_ids=claimed_ids,
+            message="You already claimed this unit's treasure chest!",
+        )
+
+    gems_awarded = 15
+    stats.gems += gems_awarded
+    claimed_ids.append(payload.unit_id)
+    stats.claimed_chests_json = json.dumps(claimed_ids)
+    db.commit()
+
+    return ClaimChestResponse(
+        gems_awarded=gems_awarded,
+        total_gems=stats.gems,
+        claimed_chest_unit_ids=claimed_ids,
+        message=f"Chest opened! You found +{gems_awarded} Gems!",
+    )
 
 
 @router.post("/users/me/refill-hearts", response_model=RefillHeartsResponse)
