@@ -9,7 +9,9 @@ export interface UserStats {
   today_xp: number;
   last_activity_date: string | null;
   next_heart_in_seconds: number | null;
+  active_course_id: number | null;
   sound_effects: boolean;
+  animations_enabled: boolean;
   daily_reminder: boolean;
 }
 
@@ -29,6 +31,30 @@ export interface DailyActivity {
   lessons_completed: number;
 }
 
+export interface DailyQuest {
+  id: string;
+  title: string;
+  description: string;
+  icon: string;
+  current: number;
+  target: number;
+  reward_label: string;
+  is_completed: boolean;
+}
+
+export interface Course {
+  id: number;
+  title: string;
+  language_code: string;
+  from_language: string;
+  flag_emoji: string;
+  description: string | null;
+  completed_skills: number;
+  total_skills: number;
+  completed_lessons: number;
+  total_lessons: number;
+}
+
 export interface UserProfile {
   id: number;
   username: string;
@@ -40,6 +66,8 @@ export interface UserProfile {
   stats: UserStats;
   achievements: Achievement[];
   recent_activity: DailyActivity[];
+  courses_progress: Course[];
+  daily_quests: DailyQuest[];
 }
 
 export interface LessonSummary {
@@ -72,16 +100,10 @@ export interface UnitPath {
   description: string;
   color: string;
   order_index: number;
+  completed_skills: number;
+  total_skills: number;
+  is_completed: boolean;
   skills: SkillPath[];
-}
-
-export interface Course {
-  id: number;
-  title: string;
-  language_code: string;
-  from_language: string;
-  flag_emoji: string;
-  description: string | null;
 }
 
 export interface LearningPathResponse {
@@ -146,6 +168,7 @@ export interface CompleteLessonResponse {
   today_xp: number;
   daily_xp_goal: number;
   skill_completed: boolean;
+  unit_completed: boolean;
   unlocked_next_skill_title: string | null;
   newly_unlocked_achievements: Achievement[];
 }

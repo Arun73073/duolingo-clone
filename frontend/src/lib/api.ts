@@ -1,6 +1,7 @@
 import {
   CheckPairResponse,
   CompleteLessonResponse,
+  Course,
   LeaderboardEntry,
   LearningPathResponse,
   LessonStartResponse,
@@ -10,7 +11,7 @@ import {
 } from "./types";
 
 const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+  process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
 export class ApiError extends Error {
   status: number;
@@ -58,18 +59,32 @@ async function apiRequest<T>(
   return response.json() as Promise<T>;
 }
 
-export function getLearningPath(): Promise<LearningPathResponse> {
-  return apiRequest<LearningPathResponse>("/api/learning-path");
+export function getCourses(): Promise<Course[]> {
+  return apiRequest<Course[]>("/api/courses");
+}
+
+export function getLearningPath(courseId?: number): Promise<LearningPathResponse> {
+  const query = courseId ? `?course_id=${courseId}` : "";
+  return apiRequest<LearningPathResponse>(`/api/learning-path${query}`);
 }
 
 export function getUserProfile(): Promise<UserProfile> {
   return apiRequest<UserProfile>("/api/users/me");
 }
 
+export function switchActiveCourse(courseId: number): Promise<UserProfile> {
+  return apiRequest<UserProfile>("/api/users/me/course", {
+    method: "PATCH",
+    body: JSON.stringify({ course_id: courseId }),
+  });
+}
+
 export function updateUserSettings(payload: {
   display_name?: string;
   daily_xp_goal?: number;
+  active_course_id?: number;
   sound_effects?: boolean;
+  animations_enabled?: boolean;
   daily_reminder?: boolean;
 }): Promise<UserProfile> {
   return apiRequest<UserProfile>("/api/users/me/settings", {

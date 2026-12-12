@@ -25,6 +25,11 @@ export default function ProfilePage() {
       50
     ) ?? 50;
 
+  const activeCourse =
+    profile?.courses_progress.find(
+      (c) => c.id === profile.stats.active_course_id
+    ) || profile?.courses_progress[0];
+
   return (
     <AppShell profile={profile} onProfileUpdate={setProfile}>
       <div className="mx-auto max-w-2xl">
@@ -32,8 +37,9 @@ export default function ProfilePage() {
 
         {loading && (
           <div className="mt-6 space-y-4">
-            <div className="h-32 animate-pulse rounded-2xl bg-[#F0F0F0]" />
-            <div className="h-44 animate-pulse rounded-2xl bg-[#F0F0F0]" />
+            <div className="h-32 animate-pulse rounded-3xl bg-[#F0F0F0]" />
+            <div className="h-44 animate-pulse rounded-3xl bg-[#F0F0F0]" />
+            <div className="h-44 animate-pulse rounded-3xl bg-[#F0F0F0]" />
           </div>
         )}
 
@@ -45,8 +51,8 @@ export default function ProfilePage() {
 
         {!loading && profile && (
           <div className="mt-6 space-y-6">
-            {/* Profile Header Card */}
-            <div className="flex flex-col items-center gap-5 rounded-3xl border-2 border-[#E5E5E5] bg-white p-6 sm:flex-row">
+            {/* Profile Hero Card */}
+            <div className="flex flex-col items-center gap-5 rounded-3xl border-2 border-[#E5E5E5] bg-white p-6 shadow-xs sm:flex-row">
               <div
                 className="flex h-24 w-24 shrink-0 items-center justify-center rounded-full border-4 border-white text-3xl font-black text-white shadow-md"
                 style={{ backgroundColor: profile.avatar_color }}
@@ -58,7 +64,10 @@ export default function ProfilePage() {
                   {profile.display_name}
                 </h2>
                 <p className="text-sm font-bold text-[#777777]">
-                  @{profile.username} • Learning Spanish 🇪🇸
+                  @{profile.username} • Learning{" "}
+                  {activeCourse
+                    ? `${activeCourse.title} ${activeCourse.flag_emoji}`
+                    : "Hindi 🇮🇳"}
                 </p>
                 <div className="mt-3 flex flex-wrap justify-center gap-2 sm:justify-start">
                   <span className="rounded-xl bg-[#D7FFB8] px-3 py-1 text-xs font-extrabold text-[#46A302]">
@@ -77,14 +86,14 @@ export default function ProfilePage() {
                 Statistics
               </h3>
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                <div className="rounded-2xl border-2 border-[#E5E5E5] p-4">
+                <div className="rounded-2xl border-2 border-[#E5E5E5] bg-white p-4">
                   <p className="text-2xl">⚡</p>
                   <p className="mt-1 text-xl font-black text-[#3C3C3C]">
                     {profile.stats.xp}
                   </p>
                   <p className="text-xs font-bold text-[#777777]">Total XP</p>
                 </div>
-                <div className="rounded-2xl border-2 border-[#E5E5E5] p-4">
+                <div className="rounded-2xl border-2 border-[#E5E5E5] bg-white p-4">
                   <p className="text-2xl">🔥</p>
                   <p className="mt-1 text-xl font-black text-[#FF9600]">
                     {profile.stats.current_streak} days
@@ -93,7 +102,7 @@ export default function ProfilePage() {
                     Current Streak
                   </p>
                 </div>
-                <div className="rounded-2xl border-2 border-[#E5E5E5] p-4">
+                <div className="rounded-2xl border-2 border-[#E5E5E5] bg-white p-4">
                   <p className="text-2xl">🏅</p>
                   <p className="mt-1 text-xl font-black text-[#1CB0F6]">
                     {profile.stats.longest_streak} days
@@ -102,7 +111,7 @@ export default function ProfilePage() {
                     Longest Streak
                   </p>
                 </div>
-                <div className="rounded-2xl border-2 border-[#E5E5E5] p-4">
+                <div className="rounded-2xl border-2 border-[#E5E5E5] bg-white p-4">
                   <p className="text-2xl">💎</p>
                   <p className="mt-1 text-xl font-black text-[#1CB0F6]">
                     {profile.stats.gems}
@@ -112,54 +121,143 @@ export default function ProfilePage() {
               </div>
             </div>
 
-            {/* Recent Daily Activity Chart */}
-            <div className="rounded-3xl border-2 border-[#E5E5E5] bg-white p-5">
-              <div className="flex items-center justify-between">
-                <h3 className="text-lg font-black text-[#3C3C3C]">
-                  Recent Daily Activity
-                </h3>
-                <span className="text-xs font-extrabold text-[#777777]">
+            {/* 7-Day Streak Calendar & XP Chart */}
+            <div className="rounded-3xl border-2 border-[#E5E5E5] bg-white p-5 shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-lg font-black text-[#3C3C3C]">
+                    7-Day Streak Calendar
+                  </h3>
+                  <p className="text-xs font-bold text-[#777777]">
+                    Active days keep your streak flame burning!
+                  </p>
+                </div>
+                <span className="rounded-xl bg-[#FFF4D6] px-3 py-1 text-xs font-extrabold text-[#CC7A00]">
                   Goal: {profile.stats.daily_xp_goal} XP/day
                 </span>
               </div>
 
-              {profile.recent_activity.length === 0 ? (
-                <p className="mt-4 text-sm font-bold text-[#777777]">
-                  Complete a lesson today to start your activity graph!
-                </p>
-              ) : (
-                <div className="mt-6 flex items-end justify-around gap-3 h-40">
-                  {profile.recent_activity.map((day) => {
-                    const heightPct = Math.max(
-                      12,
-                      Math.round((day.xp_earned / maxDailyXp) * 100)
-                    );
-                    const dateLabel = new Date(
-                      day.activity_date + "T00:00:00"
-                    ).toLocaleDateString("en-US", { weekday: "short" });
+              {/* Streak Calendar Badges */}
+              <div className="mt-4 grid grid-cols-7 gap-2">
+                {profile.recent_activity.map((day) => {
+                  const isActive = day.xp_earned > 0;
+                  const weekday = new Date(
+                    day.activity_date + "T00:00:00"
+                  ).toLocaleDateString("en-US", { weekday: "short" });
+                  const dayNum = new Date(
+                    day.activity_date + "T00:00:00"
+                  ).getDate();
+
+                  return (
+                    <div
+                      key={day.activity_date}
+                      className={`flex flex-col items-center rounded-2xl border-2 py-2.5 text-center ${
+                        isActive
+                          ? "border-[#FF9600] bg-[#FFF4E0]"
+                          : "border-[#E5E5E5] bg-[#FAFAFA]"
+                      }`}
+                    >
+                      <span className="text-[11px] font-extrabold text-[#777777]">
+                        {weekday}
+                      </span>
+                      <span className="my-1 text-lg">
+                        {isActive ? "🔥" : "⚪"}
+                      </span>
+                      <span className="text-[11px] font-black text-[#3C3C3C]">
+                        {dayNum}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Daily XP Bars */}
+              <div className="mt-6 flex h-36 items-end justify-around gap-2">
+                {profile.recent_activity.map((day) => {
+                  const heightPct =
+                    day.xp_earned === 0
+                      ? 8
+                      : Math.max(
+                          18,
+                          Math.round((day.xp_earned / maxDailyXp) * 100)
+                        );
+                  const dateLabel = new Date(
+                    day.activity_date + "T00:00:00"
+                  ).toLocaleDateString("en-US", { weekday: "short" });
+
+                  return (
+                    <div
+                      key={`bar-${day.activity_date}`}
+                      className="flex flex-1 flex-col items-center gap-1.5"
+                    >
+                      <span className="text-[11px] font-extrabold text-[#58CC02]">
+                        {day.xp_earned > 0 ? `${day.xp_earned}` : "0"}
+                      </span>
+                      <div className="flex h-24 w-full max-w-[38px] items-end rounded-xl bg-[#F7F7F7] p-1">
+                        <div
+                          className={`w-full rounded-lg transition-all ${
+                            day.xp_earned > 0 ? "bg-[#58CC02]" : "bg-[#E5E5E5]"
+                          }`}
+                          style={{ height: `${heightPct}%` }}
+                        />
+                      </div>
+                      <span className="text-[11px] font-bold text-[#777777]">
+                        {dateLabel}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Courses Progress Breakdown */}
+            {profile.courses_progress.length > 0 && (
+              <div>
+                <h3 className="mb-3 text-lg font-black text-[#3C3C3C]">
+                  My Language Courses
+                </h3>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  {profile.courses_progress.map((course) => {
+                    const pct =
+                      course.total_lessons > 0
+                        ? Math.round(
+                            (course.completed_lessons / course.total_lessons) *
+                              100
+                          )
+                        : 0;
                     return (
                       <div
-                        key={day.activity_date}
-                        className="flex flex-1 flex-col items-center gap-2"
+                        key={course.id}
+                        className="rounded-2xl border-2 border-[#E5E5E5] bg-white p-4"
                       >
-                        <span className="text-xs font-extrabold text-[#58CC02]">
-                          {day.xp_earned} XP
-                        </span>
-                        <div className="flex h-24 w-full max-w-[44px] items-end rounded-xl bg-[#F7F7F7] p-1">
+                        <div className="flex items-center gap-2.5">
+                          <span className="text-2xl">{course.flag_emoji}</span>
+                          <div>
+                            <p className="text-sm font-black text-[#3C3C3C]">
+                              {course.title}
+                            </p>
+                            <p className="text-xs font-bold text-[#777777]">
+                              {course.completed_skills}/{course.total_skills}{" "}
+                              skills
+                            </p>
+                          </div>
+                        </div>
+                        <div className="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-[#E5E5E5]">
                           <div
-                            className="w-full rounded-lg bg-[#58CC02] transition-all"
-                            style={{ height: `${heightPct}%` }}
+                            className="h-full rounded-full bg-[#58CC02]"
+                            style={{ width: `${pct}%` }}
                           />
                         </div>
-                        <span className="text-xs font-bold text-[#777777]">
-                          {dateLabel}
-                        </span>
+                        <p className="mt-1.5 text-right text-[11px] font-extrabold text-[#58CC02]">
+                          {course.completed_lessons}/{course.total_lessons}{" "}
+                          lessons ({pct}%)
+                        </p>
                       </div>
                     );
                   })}
                 </div>
-              )}
-            </div>
+              </div>
+            )}
 
             {/* Achievements Showcase */}
             <div>

@@ -63,12 +63,12 @@ function playFeedbackTone(kind: "success" | "error" | "complete", enabled: boole
   }
 }
 
-function speakPlaceholder(text: string | null) {
+function speakPlaceholder(text: string | null, langCode = "hi-IN") {
   if (!text || typeof window === "undefined") return;
   if ("speechSynthesis" in window) {
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = "es-ES";
+    utterance.lang = langCode;
     utterance.rate = 0.9;
     window.speechSynthesis.speak(utterance);
   }
@@ -81,6 +81,8 @@ function LessonPlayerContent() {
 
   const [lessonData, setLessonData] = useState<LessonStartResponse | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const [animationsEnabled, setAnimationsEnabled] = useState(true);
+  const [speechLang, setSpeechLang] = useState("hi-IN");
   const [userGems, setUserGems] = useState(100);
   const [hearts, setHearts] = useState(5);
   const [maxHearts, setMaxHearts] = useState(5);
@@ -121,6 +123,13 @@ function LessonPlayerContent() {
     try {
       const profile = await getUserProfile();
       setSoundEnabled(profile.stats.sound_effects);
+      setAnimationsEnabled(profile.stats.animations_enabled);
+      const activeCourse = profile.courses_progress.find(
+        (c) => c.id === profile.stats.active_course_id
+      );
+      if (activeCourse?.language_code === "es") setSpeechLang("es-ES");
+      else if (activeCourse?.language_code === "fr") setSpeechLang("fr-FR");
+      else setSpeechLang("hi-IN");
       setUserGems(profile.stats.gems);
       setHearts(profile.stats.hearts);
       setMaxHearts(profile.stats.max_hearts);
@@ -150,6 +159,13 @@ function LessonPlayerContent() {
       .then((profile) => {
         if (!active) return null;
         setSoundEnabled(profile.stats.sound_effects);
+        setAnimationsEnabled(profile.stats.animations_enabled);
+        const activeCourse = profile.courses_progress.find(
+          (c) => c.id === profile.stats.active_course_id
+        );
+        if (activeCourse?.language_code === "es") setSpeechLang("es-ES");
+        else if (activeCourse?.language_code === "fr") setSpeechLang("fr-FR");
+        else setSpeechLang("hi-IN");
         setUserGems(profile.stats.gems);
         setHearts(profile.stats.hearts);
         setMaxHearts(profile.stats.max_hearts);
@@ -376,13 +392,43 @@ function LessonPlayerContent() {
     }
   }
 
+  // Keyboard shortcuts: 1-4 for multiple choice, Enter to check or continue
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (!currentExercise || completionSummary || outOfHeartsModal || showExitConfirm) {
+        return;
+      }
+      if (
+        currentExercise.exercise_type === "multiple_choice" &&
+        !feedback &&
+        ["1", "2", "3", "4"].includes(e.key)
+      ) {
+        const opts = (currentExercise.options as string[]) || [];
+        const picked = opts[Number(e.key) - 1];
+        if (picked) setSelectedChoice(picked);
+      } else if (e.key === "Enter" && !e.shiftKey) {
+        const tag = (e.target as HTMLElement)?.tagName;
+        if (tag === "TEXTAREA" && !feedback) return;
+        if (feedback && !submitting) {
+          e.preventDefault();
+          handleContinue();
+        } else if (!feedback && hasReadyAnswer() && !submitting) {
+          e.preventDefault();
+          handleCheckAnswer();
+        }
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
   // Loading state
   if (loading) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-white p-6">
         <OwlMascot mood="thinking" size={88} className="animate-bounce" />
         <p className="mt-4 text-lg font-extrabold text-[#777777]">
-          Preparing your Spanish lesson...
+          Preparing your Hindi lesson...
         </p>
       </div>
     );
@@ -467,8 +513,14 @@ function LessonPlayerContent() {
             </div>
           </div>
 
+          {completionSummary.unit_completed && (
+            <div className="mt-4 rounded-2xl border-2 border-[#FFC800] bg-[#FFF8DC] p-4 text-sm font-black text-[#CC8B00]">
+              🏆 Unit Completed! Every skill in this unit is now mastered!
+            </div>
+          )}
+
           {completionSummary.unlocked_next_skill_title && (
-            <div className="mt-5 rounded-2xl border-2 border-[#84D8FF] bg-[#DDF4FF] p-4 text-sm font-extrabold text-[#1899D6]">
+            <div className="mt-4 rounded-2xl border-2 border-[#84D8FF] bg-[#DDF4FF] p-4 text-sm font-extrabold text-[#1899D6]">
               🔓 New Skill Unlocked: {completionSummary.unlocked_next_skill_title}!
             </div>
           )}
@@ -539,7 +591,7 @@ function LessonPlayerContent() {
         {/* Hearts Counter */}
         <div
           className={`flex items-center gap-1.5 rounded-xl px-2 py-1 text-base font-black text-[#FF4B4B] ${
-            heartShake ? "animate-shake bg-[#FFDFE0]" : ""
+            heartShake && animationsEnabled ? "animate-shake bg-[#FFDFE0]" : ""
           }`}
         >
           <span className="text-xl">❤️</span>
@@ -550,7 +602,10 @@ function LessonPlayerContent() {
       {/* Main Exercise Area */}
       <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col justify-center px-4 py-6 sm:px-6">
         {currentExercise && (
-          <div key={currentExercise.id} className="animate-pop-in">
+          <div
+            key={currentExercise.id}
+            className={animationsEnabled ? "animate-pop-in" : ""}
+          >
             <p className="text-xs font-black uppercase tracking-widest text-[#AFAFAF]">
               Question {currentIndex + 1} of {exercises.length} •{" "}
               {currentExercise.exercise_type.replace("_", " ")}
@@ -579,7 +634,10 @@ function LessonPlayerContent() {
                       type="button"
                       onClick={() => {
                         setSpeaking(true);
-                        speakPlaceholder(currentExercise.question_text);
+                        speakPlaceholder(
+                          currentExercise.question_text,
+                          speechLang
+                        );
                         setTimeout(() => setSpeaking(false), 900);
                       }}
                       title="Play pronunciation (browser audio)"
@@ -698,7 +756,7 @@ function LessonPlayerContent() {
 
               return (
                 <div className="mt-6 grid grid-cols-2 gap-4">
-                  {/* Left Column (Spanish) */}
+                  {/* Left Column (Hindi) */}
                   <div className="space-y-3">
                     {pairData.left.map((item) => {
                       const isMatched = !!matchedPairs[item];
@@ -848,9 +906,11 @@ function LessonPlayerContent() {
       <footer
         className={`border-t-2 px-4 py-5 transition-colors sm:px-6 ${
           feedback
-            ? feedback.is_correct
-              ? "border-[#A5ED6E] bg-[#D7FFB8]"
-              : "border-[#FFB3B5] bg-[#FFDFE0]"
+            ? `${animationsEnabled ? "animate-slide-up " : ""}${
+                feedback.is_correct
+                  ? "border-[#A5ED6E] bg-[#D7FFB8]"
+                  : "border-[#FFB3B5] bg-[#FFDFE0]"
+              }`
             : "border-[#E5E5E5] bg-white"
         }`}
       >

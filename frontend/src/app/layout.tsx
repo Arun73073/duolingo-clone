@@ -9,7 +9,7 @@ const nunito = Nunito({
 });
 
 export const metadata: Metadata = {
-  title: "Duolingo Clone — Learn Spanish",
+  title: "Duolingo Clone — Learn Hindi",
   description: "A playful full-stack language learning app inspired by Duolingo.",
 };
 
