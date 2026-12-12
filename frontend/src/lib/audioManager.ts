@@ -22,12 +22,65 @@ const DEFAULT_SOUND_SETTINGS: SoundSettingsState = {
   speechSpeed: "normal",
 };
 
-// Client-side MP3 ObjectURL cache so replays never call /api/tts twice
+// Module-level state so utterances aren't GC'd and audio never overlaps
 const clientAudioCache = new Map<string, string>();
 let activeAudioElement: HTMLAudioElement | null = null;
+let activeUtterance: SpeechSynthesisUtterance | null = null;
 let activeAudioCtx: AudioContext | null = null;
-let currentSpeechListener: ((speaking: boolean) => void) | null = null;
+let currentSpeechListener: ((state: "idle" | "loading" | "playing") => void) | null = null;
 let speechRequestSeq = 0;
+let pendingSpeechTimer: ReturnType<typeof setTimeout> | null = null;
+let cachedVoices: SpeechSynthesisVoice[] = [];
+let cloudTtsConfigured: boolean | null = null;
+let cloudEnglishVoiceName = "en-GB-SoniaNeural";
+
+// Warm up browser speech synthesis voices as soon as module loads on client
+if (typeof window !== "undefined" && "speechSynthesis" in window) {
+  const loadVoices = () => {
+    try {
+      const list = window.speechSynthesis.getVoices();
+      if (list.length > 0) cachedVoices = list;
+    } catch {
+      // Ignore browser voice enumeration errors
+    }
+  };
+  loadVoices();
+  window.speechSynthesis.addEventListener?.("voiceschanged", loadVoices);
+}
+
+export async function refreshCloudTtsStatus(): Promise<{
+  configured: boolean;
+  providerLabel: string;
+  englishVoice: string;
+}> {
+  try {
+    const resp = await fetch(`${API_BASE_URL}/api/tts/status`, {
+      cache: "no-store",
+    });
+    if (resp.ok) {
+      const data = await resp.json();
+      cloudTtsConfigured = Boolean(data.configured);
+      cloudEnglishVoiceName = data.english_voice || "en-GB-SoniaNeural";
+      return {
+        configured: cloudTtsConfigured,
+        providerLabel: data.provider_label || "Neural TTS",
+        englishVoice: cloudEnglishVoiceName,
+      };
+    }
+  } catch {
+    // Backend status unavailable
+  }
+  cloudTtsConfigured = false;
+  return {
+    configured: false,
+    providerLabel: "Browser Web Speech API (en-GB)",
+    englishVoice: getBestBrowserVoiceName("en-GB") || "Browser en-GB",
+  };
+}
+
+export function isCloudTtsActive(): boolean {
+  return cloudTtsConfigured === true;
+}
 
 export function getStoredSoundSettings(): SoundSettingsState {
   if (typeof window === "undefined") return DEFAULT_SOUND_SETTINGS;
@@ -71,6 +124,15 @@ export function mapCourseCodeToSpeechLang(courseCode?: string): string {
   }
 }
 
+export function normalizeSpeechLang(lang: string): string {
+  const lower = (lang || "en-GB").toLowerCase();
+  if (lower.startsWith("en")) return "en-GB";
+  if (lower.startsWith("hi")) return "hi-IN";
+  if (lower.startsWith("es")) return "es-ES";
+  if (lower.startsWith("fr")) return "fr-FR";
+  return "en-GB";
+}
+
 /**
  * Determine the correct BCP-47 speech language for a prompt/question
  * so English uses British English (en-GB) and Hindi/Spanish/French
@@ -100,17 +162,12 @@ export function detectExerciseSpeechLang(
   return mapCourseCodeToSpeechLang(courseLangCode);
 }
 
-export function normalizeSpeechLang(lang: string): string {
-  const lower = (lang || "en-GB").toLowerCase();
-  if (lower.startsWith("en")) return "en-GB";
-  if (lower.startsWith("hi")) return "hi-IN";
-  if (lower.startsWith("es")) return "es-ES";
-  if (lower.startsWith("fr")) return "fr-FR";
-  return "en-GB";
-}
-
 export function stopSpeech(): void {
   speechRequestSeq += 1;
+  if (pendingSpeechTimer) {
+    clearTimeout(pendingSpeechTimer);
+    pendingSpeechTimer = null;
+  }
 
   if (activeAudioElement) {
     try {
@@ -122,37 +179,41 @@ export function stopSpeech(): void {
     activeAudioElement = null;
   }
 
+  activeUtterance = null;
   if (typeof window !== "undefined" && "speechSynthesis" in window) {
     try {
-      window.speechSynthesis.cancel();
+      if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+        window.speechSynthesis.cancel();
+      }
     } catch {
       // Ignore browser speech cancel errors
     }
   }
 
   if (currentSpeechListener) {
-    currentSpeechListener(false);
+    currentSpeechListener("idle");
     currentSpeechListener = null;
   }
 }
 
+function getVoicesList(): SpeechSynthesisVoice[] {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) return [];
+  const live = window.speechSynthesis.getVoices();
+  if (live.length > 0) cachedVoices = live;
+  return cachedVoices;
+}
+
 function findBestBrowserVoice(lang: string): SpeechSynthesisVoice | null {
-  if (typeof window === "undefined" || !("speechSynthesis" in window)) {
-    return null;
-  }
-  const voices = window.speechSynthesis.getVoices();
+  const voices = getVoicesList();
   if (!voices.length) return null;
 
   const target = normalizeSpeechLang(lang).toLowerCase();
   const prefix = target.split("-")[0];
 
-  // Filter voices matching exact locale first, then language prefix
-  const candidates = voices.filter(
-    (v) => v.lang.toLowerCase() === target
-  );
+  const exactLocale = voices.filter((v) => v.lang.toLowerCase() === target);
   const pool =
-    candidates.length > 0
-      ? candidates
+    exactLocale.length > 0
+      ? exactLocale
       : voices.filter(
           (v) =>
             v.lang.toLowerCase().startsWith(`${prefix}-`) ||
@@ -161,7 +222,6 @@ function findBestBrowserVoice(lang: string): SpeechSynthesisVoice | null {
 
   if (!pool.length) return null;
 
-  // Prefer natural female voices per language and avoid novelty/robotic voices
   const preferredNamesByLang: Record<string, string[]> = {
     "en-gb": [
       "sonia",
@@ -178,7 +238,16 @@ function findBestBrowserVoice(lang: string): SpeechSynthesisVoice | null {
     "es-es": ["elvira", "mónica", "monica", "luciana", "female"],
     "fr-fr": ["denise", "amélie", "amelie", "audrey", "female"],
   };
-  const avoidNames = ["eddy", "reed", "rocko", "grandma", "grandpa", "albert", "fred", "daniel"];
+  const avoidNames = [
+    "eddy",
+    "reed",
+    "rocko",
+    "grandma",
+    "grandpa",
+    "albert",
+    "fred",
+    "daniel",
+  ];
 
   const preferred = preferredNamesByLang[target] || [];
   const scored = [...pool].sort((a, b) => {
@@ -199,15 +268,30 @@ function findBestBrowserVoice(lang: string): SpeechSynthesisVoice | null {
   return scored[0] || null;
 }
 
-function playBrowserFallback(
+export function getBestBrowserVoiceName(lang = "en-GB"): string | null {
+  const v = findBestBrowserVoice(lang);
+  return v ? `${v.name} (${v.lang})` : null;
+}
+
+export interface SpeakResult {
+  started: boolean;
+  reason?: "muted" | "unsupported" | "empty" | "cancelled" | "autoplay_blocked";
+  voiceMatched?: boolean;
+  voiceName?: string;
+  engine?: "neural" | "browser";
+}
+
+function speakWithBrowserSync(
   text: string,
   lang: string,
   speed: SpeechSpeed,
   requestSeq: number,
-  onStateChange?: (speaking: boolean) => void
+  isAuto: boolean,
+  onStateChange?: (state: "idle" | "loading" | "playing") => void,
+  onAutoplayBlocked?: () => void
 ): SpeakResult {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) {
-    onStateChange?.(false);
+    onStateChange?.("idle");
     return { started: false, reason: "unsupported" };
   }
   if (requestSeq !== speechRequestSeq) {
@@ -215,38 +299,92 @@ function playBrowserFallback(
   }
 
   try {
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = lang;
-    utterance.rate = speed === "slow" ? 0.72 : 0.94;
-    utterance.pitch = 1.02;
+    const synth = window.speechSynthesis;
+    const wasBusy = synth.speaking || synth.pending;
 
-    const matchedVoice = findBestBrowserVoice(lang);
-    if (matchedVoice) {
-      utterance.voice = matchedVoice;
+    const issueSpeak = () => {
+      if (requestSeq !== speechRequestSeq) return;
+
+      if (synth.paused) {
+        synth.resume();
+      }
+
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = lang;
+      utterance.rate = speed === "slow" ? 0.72 : 0.94;
+      utterance.pitch = 1.02;
+
+      const matchedVoice = findBestBrowserVoice(lang);
+      if (matchedVoice) {
+        utterance.voice = matchedVoice;
+      }
+
+      // Hold strong reference so Chromium doesn't GC the utterance mid-playback
+      activeUtterance = utterance;
+      currentSpeechListener = onStateChange || null;
+
+      let didStart = false;
+      utterance.onstart = () => {
+        didStart = true;
+        if (requestSeq === speechRequestSeq) {
+          onStateChange?.("playing");
+        }
+      };
+      utterance.onend = () => {
+        if (activeUtterance === utterance) activeUtterance = null;
+        onStateChange?.("idle");
+        if (currentSpeechListener === onStateChange) {
+          currentSpeechListener = null;
+        }
+      };
+      utterance.onerror = (ev) => {
+        if (activeUtterance === utterance) activeUtterance = null;
+        onStateChange?.("idle");
+        if (currentSpeechListener === onStateChange) {
+          currentSpeechListener = null;
+        }
+        if (
+          isAuto &&
+          (ev.error === "not-allowed" || ev.error === "audio-busy")
+        ) {
+          onAutoplayBlocked?.();
+        }
+      };
+
+      onStateChange?.("playing");
+      synth.speak(utterance);
+
+      // Verify autoplay actually started; if Chrome blocked auto-speech, inform UI honestly
+      if (isAuto) {
+        setTimeout(() => {
+          if (requestSeq !== speechRequestSeq) return;
+          if (!didStart && !synth.speaking && !synth.pending) {
+            if (activeUtterance === utterance) activeUtterance = null;
+            onStateChange?.("idle");
+            onAutoplayBlocked?.();
+          }
+        }, 350);
+      }
+    };
+
+    if (wasBusy) {
+      // Brief pause after cancel avoids macOS Chromium swallowing the new utterance
+      synth.cancel();
+      pendingSpeechTimer = setTimeout(issueSpeak, 65);
+    } else {
+      // Run immediately synchronously inside user click to preserve gesture activation!
+      issueSpeak();
     }
 
-    currentSpeechListener = onStateChange || null;
-    utterance.onstart = () => {
-      if (requestSeq === speechRequestSeq) onStateChange?.(true);
+    const chosen = findBestBrowserVoice(lang);
+    return {
+      started: true,
+      voiceMatched: !!chosen,
+      voiceName: chosen?.name,
+      engine: "browser",
     };
-    utterance.onend = () => {
-      onStateChange?.(false);
-      if (currentSpeechListener === onStateChange) {
-        currentSpeechListener = null;
-      }
-    };
-    utterance.onerror = () => {
-      onStateChange?.(false);
-      if (currentSpeechListener === onStateChange) {
-        currentSpeechListener = null;
-      }
-    };
-
-    onStateChange?.(true);
-    window.speechSynthesis.speak(utterance);
-    return { started: true, voiceMatched: !!matchedVoice, engine: "browser" };
   } catch {
-    onStateChange?.(false);
+    onStateChange?.("idle");
     return { started: false, reason: "unsupported" };
   }
 }
@@ -254,7 +392,9 @@ function playBrowserFallback(
 function playBlobUrl(
   blobUrl: string,
   requestSeq: number,
-  onStateChange?: (speaking: boolean) => void
+  isAuto: boolean,
+  onStateChange?: (state: "idle" | "loading" | "playing") => void,
+  onAutoplayBlocked?: () => void
 ): Promise<SpeakResult> {
   return new Promise((resolve) => {
     if (requestSeq !== speechRequestSeq) {
@@ -268,45 +408,53 @@ function playBlobUrl(
 
     audio.onended = () => {
       if (activeAudioElement === audio) activeAudioElement = null;
-      onStateChange?.(false);
+      onStateChange?.("idle");
       if (currentSpeechListener === onStateChange) currentSpeechListener = null;
     };
     audio.onerror = () => {
       if (activeAudioElement === audio) activeAudioElement = null;
-      onStateChange?.(false);
+      onStateChange?.("idle");
       if (currentSpeechListener === onStateChange) currentSpeechListener = null;
     };
 
-    onStateChange?.(true);
+    onStateChange?.("playing");
     audio
       .play()
       .then(() => {
-        resolve({ started: true, voiceMatched: true, engine: "neural" });
+        resolve({
+          started: true,
+          voiceMatched: true,
+          voiceName: cloudEnglishVoiceName,
+          engine: "neural",
+        });
       })
-      .catch(() => {
+      .catch((err) => {
         if (activeAudioElement === audio) activeAudioElement = null;
-        onStateChange?.(false);
-        resolve({ started: false, reason: "unsupported" });
+        onStateChange?.("idle");
+        const isBlocked =
+          isAuto ||
+          (err instanceof DOMException && err.name === "NotAllowedError");
+        if (isBlocked) {
+          onAutoplayBlocked?.();
+          resolve({ started: false, reason: "autoplay_blocked" });
+        } else {
+          resolve({ started: false, reason: "unsupported" });
+        }
       });
   });
 }
 
-export interface SpeakResult {
-  started: boolean;
-  reason?: "muted" | "unsupported" | "empty" | "cancelled";
-  voiceMatched?: boolean;
-  engine?: "neural" | "browser";
-}
-
-export async function speakText(
+export function speakText(
   text: string,
   options: {
     lang: string;
     speed?: SpeechSpeed;
     spokenAudioEnabled?: boolean;
-    onStateChange?: (speaking: boolean) => void;
+    isAuto?: boolean;
+    onStateChange?: (state: "idle" | "loading" | "playing") => void;
+    onAutoplayBlocked?: () => void;
   }
-): Promise<SpeakResult> {
+): Promise<SpeakResult> | SpeakResult {
   const cleanText = (text || "").trim();
   if (!cleanText) return { started: false, reason: "empty" };
 
@@ -326,50 +474,85 @@ export async function speakText(
   const normLang = normalizeSpeechLang(options.lang);
   const speed = options.speed || settings.speechSpeed;
   const cacheKey = `${normLang}:${speed}:${cleanText}`;
+  const isAuto = Boolean(options.isAuto);
 
-  // 1. Instant replay from client cache if already synthesized
+  // 1. Instant client MP3 replay if already cached
   const cachedBlobUrl = clientAudioCache.get(cacheKey);
   if (cachedBlobUrl) {
-    return playBlobUrl(cachedBlobUrl, mySeq, options.onStateChange);
+    return playBlobUrl(
+      cachedBlobUrl,
+      mySeq,
+      isAuto,
+      options.onStateChange,
+      options.onAutoplayBlocked
+    );
   }
 
-  // 2. Request high-quality neural MP3 from FastAPI backend (/api/tts)
-  try {
-    options.onStateChange?.(true);
-    const resp = await fetch(`${API_BASE_URL}/api/tts`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: cleanText, lang: normLang, speed }),
-    });
+  // 2. If cloud neural TTS is known to be unconfigured, run Web Speech SYNCHRONOUSLY
+  // inside the click event so Chrome/Safari never lose user gesture activation!
+  if (cloudTtsConfigured === false) {
+    return speakWithBrowserSync(
+      cleanText,
+      normLang,
+      speed,
+      mySeq,
+      isAuto,
+      options.onStateChange,
+      options.onAutoplayBlocked
+    );
+  }
+
+  // 3. Request neural MP3 from backend (/api/tts) when configured (or status unknown)
+  return (async () => {
+    try {
+      options.onStateChange?.("loading");
+      const resp = await fetch(`${API_BASE_URL}/api/tts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: cleanText, lang: normLang, speed }),
+      });
+
+      if (mySeq !== speechRequestSeq) {
+        options.onStateChange?.("idle");
+        return { started: false, reason: "cancelled" as const };
+      }
+
+      if (resp.ok) {
+        cloudTtsConfigured = true;
+        const blob = await resp.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        clientAudioCache.set(cacheKey, blobUrl);
+        return playBlobUrl(
+          blobUrl,
+          mySeq,
+          isAuto,
+          options.onStateChange,
+          options.onAutoplayBlocked
+        );
+      }
+
+      if (resp.status === 503) {
+        cloudTtsConfigured = false;
+      }
+    } catch {
+      cloudTtsConfigured = false;
+    }
 
     if (mySeq !== speechRequestSeq) {
-      options.onStateChange?.(false);
-      return { started: false, reason: "cancelled" };
+      options.onStateChange?.("idle");
+      return { started: false, reason: "cancelled" as const };
     }
 
-    if (resp.ok) {
-      const blob = await resp.blob();
-      const blobUrl = URL.createObjectURL(blob);
-      clientAudioCache.set(cacheKey, blobUrl);
-      return playBlobUrl(blobUrl, mySeq, options.onStateChange);
-    }
-  } catch {
-    // Backend unavailable or 503 (no cloud key configured): fall back cleanly below
-  }
-
-  if (mySeq !== speechRequestSeq) {
-    options.onStateChange?.(false);
-    return { started: false, reason: "cancelled" };
-  }
-
-  // 3. Graceful fallback to browser Web Speech API preferring British female (en-GB)
-  return playBrowserFallback(
-    cleanText,
-    normLang,
-    speed,
-    mySeq,
-    options.onStateChange
-  );
+    return speakWithBrowserSync(
+      cleanText,
+      normLang,
+      speed,
+      mySeq,
+      isAuto,
+      options.onStateChange,
+      options.onAutoplayBlocked
+    );
+  })();
 }
 
 export function playSfx(kind: SfxKind, enabledOverride?: boolean): void {

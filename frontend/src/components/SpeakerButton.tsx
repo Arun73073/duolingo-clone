@@ -30,7 +30,9 @@ export function SpeakerButton({
   label,
   className = "",
 }: SpeakerButtonProps) {
-  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [playState, setPlayState] = useState<"idle" | "loading" | "playing">(
+    "idle"
+  );
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const mounted = useSyncExternalStore(
@@ -39,7 +41,6 @@ export function SpeakerButton({
     () => false
   );
 
-  // Server & initial hydration render consistently use true unless explicit prop is given
   const enabled =
     spokenAudioEnabled !== undefined
       ? spokenAudioEnabled
@@ -47,7 +48,7 @@ export function SpeakerButton({
       ? getStoredSoundSettings().spokenAudio
       : true;
 
-  async function handleSpeak(e: React.MouseEvent) {
+  function handleSpeak(e: React.MouseEvent) {
     e.stopPropagation();
     const currentlyAllowed =
       spokenAudioEnabled !== undefined
@@ -60,14 +61,22 @@ export function SpeakerButton({
       return;
     }
 
-    const res = await speakText(text, {
+    // Call speakText synchronously without awaiting before speechSynthesis.speak()
+    const maybePromise = speakText(text, {
       lang,
       speed: speechSpeed,
       spokenAudioEnabled: currentlyAllowed,
-      onStateChange: setIsSpeaking,
+      onStateChange: setPlayState,
     });
 
-    if (!res.started && res.reason === "unsupported") {
+    if (maybePromise instanceof Promise) {
+      maybePromise.then((res) => {
+        if (!res.started && res.reason === "unsupported") {
+          setStatusMessage("Speech unavailable in this browser");
+          setTimeout(() => setStatusMessage(null), 2200);
+        }
+      });
+    } else if (!maybePromise.started && maybePromise.reason === "unsupported") {
       setStatusMessage("Speech unavailable in this browser");
       setTimeout(() => setStatusMessage(null), 2200);
     }
@@ -75,8 +84,8 @@ export function SpeakerButton({
 
   const sizeClasses =
     size === "sm"
-      ? "h-8 w-8 rounded-xl text-sm"
-      : "h-10 w-10 rounded-xl text-lg";
+      ? "h-9 w-9 rounded-xl text-sm"
+      : "h-11 w-11 rounded-2xl text-lg";
 
   return (
     <div className={`relative inline-flex items-center gap-2 ${className}`}>
@@ -88,18 +97,26 @@ export function SpeakerButton({
         }
         title={
           enabled
-            ? `Speak (${lang})`
+            ? `Listen (${lang})`
             : "Spoken audio is disabled in Sound Settings"
         }
         className={`flex shrink-0 items-center justify-center border-2 transition active:scale-95 ${sizeClasses} ${
           !enabled
             ? "cursor-not-allowed border-[var(--border-color)] bg-[var(--bg-subtle)] text-[var(--text-muted)] opacity-70"
-            : isSpeaking
+            : playState === "playing"
             ? "scale-105 border-[#1CB0F6] bg-[#1CB0F6] text-white shadow-sm"
+            : playState === "loading"
+            ? "animate-pulse border-[#84D8FF] bg-[var(--nav-active-bg)] text-[var(--nav-active-text)]"
             : "border-[#84D8FF] bg-[var(--nav-active-bg)] text-[var(--nav-active-text)] hover:scale-105"
         }`}
       >
-        {!enabled ? "🔇" : isSpeaking ? "🔊" : "🔈"}
+        {!enabled
+          ? "🔇"
+          : playState === "loading"
+          ? "⏳"
+          : playState === "playing"
+          ? "🔊"
+          : "🔈"}
       </button>
 
       {label && (

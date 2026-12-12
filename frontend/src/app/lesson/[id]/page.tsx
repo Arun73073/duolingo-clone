@@ -4,6 +4,7 @@ import { useParams, useRouter } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { HeartsModal } from "@/components/HeartsModal";
 import { OwlMascot } from "@/components/OwlMascot";
+import { SoundSettings } from "@/components/SoundSettings";
 import { SpeakerButton } from "@/components/SpeakerButton";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import {
@@ -13,11 +14,14 @@ import {
   getUserProfile,
   startLesson,
   submitExerciseAnswer,
+  updateUserSettings,
 } from "@/lib/api";
 import {
   detectExerciseSpeechLang,
+  getBestBrowserVoiceName,
   mapCourseCodeToSpeechLang,
   playSfx,
+  refreshCloudTtsStatus,
   saveSoundSettingsLocally,
   SpeechSpeed,
   speakText,
@@ -29,6 +33,27 @@ import {
   LessonStartResponse,
   SubmitAnswerResponse,
 } from "@/lib/types";
+
+const EXERCISE_LABELS: Record<ExercisePublic["exercise_type"], string> = {
+  multiple_choice: "Multiple Choice",
+  word_bank: "Translate Using Word Bank",
+  match_pairs: "Match Pairs",
+  fill_blank: "Fill in the Blank",
+  type_answer: "Type Your Answer",
+};
+
+function getLangDisplayBadge(lang: string): string {
+  switch (lang) {
+    case "hi-IN":
+      return "🇮🇳 Hindi";
+    case "es-ES":
+      return "🇪🇸 Spanish";
+    case "fr-FR":
+      return "🇫🇷 French";
+    default:
+      return "🇬🇧 English (UK)";
+  }
+}
 
 function LessonPlayerContent() {
   const params = useParams<{ id: string }>();
@@ -44,6 +69,13 @@ function LessonPlayerContent() {
   const [speechSpeed, setSpeechSpeed] = useState<SpeechSpeed>("normal");
   const [animationsEnabled, setAnimationsEnabled] = useState(true);
   const [courseLangCode, setCourseLangCode] = useState("hi");
+
+  const [ttsEngineLabel, setTtsEngineLabel] = useState<string>(
+    "Checking voice engine..."
+  );
+  const [cloudTtsConfigured, setCloudTtsConfigured] = useState<boolean>(false);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [soundPopoverOpen, setSoundPopoverOpen] = useState(false);
 
   const [userGems, setUserGems] = useState(100);
   const [hearts, setHearts] = useState(5);
@@ -80,7 +112,9 @@ function LessonPlayerContent() {
   const [completionSummary, setCompletionSummary] =
     useState<CompleteLessonResponse | null>(null);
 
-  function applyProfileAudioPrefs(profile: Awaited<ReturnType<typeof getUserProfile>>) {
+  function applyProfileAudioPrefs(
+    profile: Awaited<ReturnType<typeof getUserProfile>>
+  ) {
     setSoundEffects(profile.stats.sound_effects);
     setSpokenAudio(profile.stats.spoken_audio);
     setAutoPronounce(profile.stats.auto_pronounce);
@@ -110,8 +144,20 @@ function LessonPlayerContent() {
     setLoadError(null);
     lastAutoSpokenExerciseIdRef.current = null;
     try {
-      const profile = await getUserProfile();
+      const [profile, ttsInfo] = await Promise.all([
+        getUserProfile(),
+        refreshCloudTtsStatus(),
+      ]);
       applyProfileAudioPrefs(profile);
+      setCloudTtsConfigured(ttsInfo.configured);
+      setTtsEngineLabel(
+        ttsInfo.configured
+          ? `${ttsInfo.providerLabel} (${ttsInfo.englishVoice})`
+          : `Browser en-GB Fallback (${
+              getBestBrowserVoiceName("en-GB") || ttsInfo.englishVoice
+            })`
+      );
+
       const started = await startLesson(lessonId);
       setLessonData(started);
       setHearts(started.hearts);
@@ -134,10 +180,19 @@ function LessonPlayerContent() {
     if (Number.isNaN(lessonId)) return;
     let active = true;
     lastAutoSpokenExerciseIdRef.current = null;
-    getUserProfile()
-      .then((profile) => {
+
+    Promise.all([getUserProfile(), refreshCloudTtsStatus()])
+      .then(([profile, ttsInfo]) => {
         if (!active) return null;
         applyProfileAudioPrefs(profile);
+        setCloudTtsConfigured(ttsInfo.configured);
+        setTtsEngineLabel(
+          ttsInfo.configured
+            ? `${ttsInfo.providerLabel} (${ttsInfo.englishVoice})`
+            : `Browser en-GB Fallback (${
+                getBestBrowserVoiceName("en-GB") || ttsInfo.englishVoice
+              })`
+        );
         return startLesson(lessonId);
       })
       .then((started) => {
@@ -179,9 +234,6 @@ function LessonPlayerContent() {
     lastAutoSpokenExerciseIdRef.current = currentExercise.id;
 
     if (!spokenAudio || !autoPronounce) return;
-
-    // For match_pairs, avoid reading the whole instruction aloud automatically;
-    // for other types, speak the main question sentence/word cleanly.
     if (currentExercise.exercise_type === "match_pairs") return;
 
     const textToSpeak = (
@@ -201,8 +253,10 @@ function LessonPlayerContent() {
         lang,
         speed: speechSpeed,
         spokenAudioEnabled: spokenAudio,
+        isAuto: true,
+        onAutoplayBlocked: () => setAutoplayBlocked(true),
       });
-    }, 180);
+    }, 200);
 
     return () => {
       clearTimeout(timer);
@@ -215,6 +269,21 @@ function LessonPlayerContent() {
     speechSpeed,
     courseLangCode,
   ]);
+
+  function persistAudioPrefs(next: {
+    soundEffects: boolean;
+    spokenAudio: boolean;
+    autoPronounce: boolean;
+    speechSpeed: SpeechSpeed;
+  }) {
+    saveSoundSettingsLocally(next);
+    updateUserSettings({
+      sound_effects: next.soundEffects,
+      spoken_audio: next.spokenAudio,
+      auto_pronounce: next.autoPronounce,
+      speech_speed: next.speechSpeed,
+    }).catch(() => {});
+  }
 
   function resetExerciseInputs() {
     stopSpeech();
@@ -366,8 +435,8 @@ function LessonPlayerContent() {
 
   function onTapLeftPair(item: string) {
     if (matchedPairs[item] || wrongPairFlash) return;
-    // Speak the target-language left item gently when tapped
     if (spokenAudio) {
+      setAutoplayBlocked(false);
       speakText(item, {
         lang: mapCourseCodeToSpeechLang(courseLangCode),
         speed: speechSpeed,
@@ -609,75 +678,196 @@ function LessonPlayerContent() {
 
   return (
     <div className="flex min-h-screen flex-col bg-[var(--bg-page)] text-[var(--text-primary)]">
-      {/* Top Progress, Quick Audio/Theme & Hearts Bar */}
-      <header className="mx-auto flex w-full max-w-4xl items-center gap-3 px-4 pb-2 pt-5 sm:gap-4 sm:px-6">
-        <button
-          type="button"
-          onClick={() => setShowExitConfirm(true)}
-          aria-label="Exit lesson"
-          className="rounded-xl p-2 text-2xl font-extrabold text-[var(--text-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-secondary)]"
-        >
-          ✕
-        </button>
-
-        {/* Duolingo Glossy Progress Bar */}
-        <div className="relative h-4 flex-1 overflow-hidden rounded-full bg-[var(--border-color)]">
-          <div
-            className="h-full rounded-full bg-[#58CC02] transition-all duration-500"
-            style={{ width: `${progressPercent}%` }}
+      {/* A. Top Navigation Bar */}
+      <header className="sticky top-0 z-30 border-b-2 border-[var(--border-color)] bg-[var(--bg-surface)]/95 backdrop-blur">
+        <div className="mx-auto flex w-full max-w-4xl items-center gap-3 px-4 py-3.5 sm:gap-4 sm:px-6">
+          <button
+            type="button"
+            onClick={() => setShowExitConfirm(true)}
+            aria-label="Exit lesson"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-xl font-black text-[var(--text-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
           >
-            <div className="mx-2 mt-1 h-1 rounded-full bg-white/30" />
+            ✕
+          </button>
+
+          {/* Smooth Progress Bar */}
+          <div className="flex flex-1 items-center gap-3">
+            <div className="relative h-4 flex-1 overflow-hidden rounded-full bg-[var(--border-color)]">
+              <div
+                className="h-full rounded-full bg-[#58CC02] transition-all duration-500"
+                style={{ width: `${Math.max(4, progressPercent)}%` }}
+              >
+                <div className="mx-2 mt-1 h-1 rounded-full bg-white/30" />
+              </div>
+            </div>
+            <span className="hidden text-xs font-black text-[var(--text-secondary)] sm:inline">
+              {currentIndex + 1}/{exercises.length}
+            </span>
           </div>
-        </div>
 
-        {/* Quick Spoken Audio Toggle */}
-        <button
-          type="button"
-          onClick={() => {
-            const next = !spokenAudio;
-            setSpokenAudio(next);
-            if (!next) stopSpeech();
-            saveSoundSettingsLocally({
-              soundEffects,
-              spokenAudio: next,
-              autoPronounce,
-              speechSpeed,
-            });
-          }}
-          title={spokenAudio ? "Mute spoken audio" : "Enable spoken audio"}
-          className="rounded-xl border-2 border-[var(--border-color)] bg-[var(--bg-card)] px-2.5 py-1 text-sm font-extrabold transition hover:bg-[var(--bg-subtle)]"
-        >
-          {spokenAudio ? "🔊" : "🔇"}
-        </button>
+          {/* Sound Settings Button + Popover */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setSoundPopoverOpen((v) => !v)}
+              title="Audio & Pronunciation Settings"
+              className={`flex items-center gap-1.5 rounded-xl border-2 px-3 py-1.5 text-xs font-extrabold transition ${
+                soundPopoverOpen
+                  ? "border-[#1CB0F6] bg-[var(--nav-active-bg)] text-[var(--nav-active-text)]"
+                  : "border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
+              }`}
+            >
+              <span>{spokenAudio ? "🔊" : "🔇"}</span>
+              <span className="hidden sm:inline">Audio</span>
+            </button>
 
-        <ThemeToggle variant="pill" />
+            {soundPopoverOpen && (
+              <div className="animate-pop-in absolute right-0 top-12 z-40 w-80 rounded-3xl border-2 border-[var(--border-color)] bg-[var(--bg-card)] p-4 shadow-2xl sm:w-96">
+                <div className="mb-3 flex items-center justify-between">
+                  <p className="text-sm font-black text-[var(--text-primary)]">
+                    Lesson Sound Settings
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setSoundPopoverOpen(false)}
+                    className="rounded-lg px-2 py-0.5 text-xs font-black text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]"
+                  >
+                    ✕
+                  </button>
+                </div>
+                <SoundSettings
+                  soundEffects={soundEffects}
+                  spokenAudio={spokenAudio}
+                  autoPronounce={autoPronounce}
+                  speechSpeed={speechSpeed}
+                  onChangeSoundEffects={(val) => {
+                    setSoundEffects(val);
+                    persistAudioPrefs({
+                      soundEffects: val,
+                      spokenAudio,
+                      autoPronounce,
+                      speechSpeed,
+                    });
+                  }}
+                  onChangeSpokenAudio={(val) => {
+                    setSpokenAudio(val);
+                    if (!val) stopSpeech();
+                    persistAudioPrefs({
+                      soundEffects,
+                      spokenAudio: val,
+                      autoPronounce,
+                      speechSpeed,
+                    });
+                  }}
+                  onChangeAutoPronounce={(val) => {
+                    setAutoPronounce(val);
+                    persistAudioPrefs({
+                      soundEffects,
+                      spokenAudio,
+                      autoPronounce: val,
+                      speechSpeed,
+                    });
+                  }}
+                  onChangeSpeechSpeed={(val) => {
+                    setSpeechSpeed(val);
+                    persistAudioPrefs({
+                      soundEffects,
+                      spokenAudio,
+                      autoPronounce,
+                      speechSpeed: val,
+                    });
+                  }}
+                />
+              </div>
+            )}
+          </div>
 
-        {/* Hearts Counter */}
-        <div
-          className={`flex items-center gap-1.5 rounded-xl px-2 py-1 text-base font-black text-[#FF4B4B] ${
-            heartShake && animationsEnabled
-              ? "animate-shake bg-[#FF4B4B]/15"
-              : ""
-          }`}
-        >
-          <span className="text-xl">❤️</span>
-          <span>{hearts}</span>
+          <ThemeToggle variant="pill" />
+
+          {/* Hearts Counter */}
+          <div
+            className={`flex items-center gap-1.5 rounded-xl border-2 border-[var(--border-color)] bg-[var(--bg-card)] px-3 py-1 text-base font-black text-[#FF4B4B] ${
+              heartShake && animationsEnabled
+                ? "animate-shake border-[#FF4B4B] bg-[#FF4B4B]/15"
+                : ""
+            }`}
+          >
+            <span className="text-lg">❤️</span>
+            <span>{hearts}</span>
+          </div>
         </div>
       </header>
 
-      {/* Main Exercise Area */}
-      <main className="mx-auto flex w-full max-w-2xl flex-1 flex-col justify-center px-4 py-6 sm:px-6">
+      {/* Main Exercise Area — compact, balanced spacing without huge empty voids */}
+      <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col px-4 py-6 sm:px-6 sm:py-8">
+        {/* Autoplay blocked unlock prompt (honest browser policy handling) */}
+        {autoplayBlocked && spokenAudio && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-[#1CB0F6] bg-[var(--nav-active-bg)] px-4 py-2.5">
+            <p className="text-xs font-extrabold text-[var(--nav-active-text)]">
+              🔇 Browser blocked automatic voice playback on page load. Tap to enable &amp; hear this question:
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setAutoplayBlocked(false);
+                if (currentExercise) {
+                  const text = (
+                    currentExercise.question_text || currentExercise.prompt
+                  ).replace(/___/g, "blank");
+                  speakText(text, {
+                    lang: questionSpeechLang,
+                    speed: speechSpeed,
+                    spokenAudioEnabled: spokenAudio,
+                  });
+                }
+              }}
+              className="rounded-xl border-2 border-[#1899D6] border-b-4 bg-[#1CB0F6] px-3.5 py-1.5 text-xs font-black uppercase text-white active:translate-y-[1px]"
+            >
+              🔊 Enable Voice
+            </button>
+          </div>
+        )}
+
+        {/* Voice Engine Notice */}
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-[var(--text-secondary)]">
+          <span>
+            {lessonData?.skill_title} • {lessonData?.lesson_title}
+          </span>
+          <span
+            className={`rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ${
+              cloudTtsConfigured
+                ? "bg-[#58CC02]/15 text-[#58CC02]"
+                : "border border-[var(--border-color)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
+            }`}
+            title={
+              cloudTtsConfigured
+                ? "Neural cloud audio active"
+                : "Add AZURE_SPEECH_KEY & AZURE_SPEECH_REGION in backend/.env for neural en-GB-SoniaNeural"
+            }
+          >
+            🎙️ {ttsEngineLabel}
+          </span>
+        </div>
+
         {currentExercise && (
           <div
             key={currentExercise.id}
-            className={animationsEnabled ? "animate-pop-in" : ""}
+            className={`rounded-3xl border-2 border-[var(--border-color)] bg-[var(--bg-card)] p-5 shadow-sm sm:p-7 ${
+              animationsEnabled ? "animate-pop-in" : ""
+            }`}
           >
-            <p className="text-xs font-black uppercase tracking-widest text-[var(--text-muted)]">
-              Question {currentIndex + 1} of {exercises.length} •{" "}
-              {currentExercise.exercise_type.replace("_", " ")}
-            </p>
-            <div className="mt-1 flex items-center gap-3">
-              <h1 className="text-2xl font-black text-[var(--text-primary)] sm:text-3xl">
+            {/* B. Question Section */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="rounded-xl bg-[#58CC02]/15 px-3 py-1 text-[11px] font-black uppercase tracking-wider text-[#58CC02]">
+                {EXERCISE_LABELS[currentExercise.exercise_type]}
+              </span>
+              <span className="text-xs font-extrabold text-[var(--text-muted)]">
+                Question {currentIndex + 1} of {exercises.length}
+              </span>
+            </div>
+
+            <div className="mt-3 flex items-center justify-between gap-3">
+              <h1 className="text-2xl font-black leading-snug text-[var(--text-primary)] sm:text-3xl">
                 {currentExercise.prompt}
               </h1>
               <SpeakerButton
@@ -685,14 +875,13 @@ function LessonPlayerContent() {
                 lang="en-GB"
                 spokenAudioEnabled={spokenAudio}
                 speechSpeed={speechSpeed}
-                size="sm"
               />
             </div>
 
-            {/* Question Speech Bubble with Owl & Speaker Button */}
+            {/* C. Target Word / Sentence Card */}
             {currentExercise.question_text &&
               currentExercise.exercise_type !== "fill_blank" && (
-                <div className="mt-5 flex items-center gap-4">
+                <div className="mt-5 flex flex-col items-center gap-4 rounded-3xl border-2 border-[var(--border-color)] bg-[var(--bg-subtle)] p-4 transition hover:border-[var(--border-strong)] sm:flex-row sm:p-5">
                   <OwlMascot
                     mood={
                       feedback
@@ -701,64 +890,95 @@ function LessonPlayerContent() {
                           : "sad"
                         : "happy"
                     }
-                    size={72}
+                    size={76}
                     className="shrink-0"
                   />
-                  <div className="flex flex-1 items-center gap-3 rounded-2xl border-2 border-[var(--border-color)] bg-[var(--bg-card)] px-4 py-3.5 shadow-sm">
-                    <SpeakerButton
-                      text={questionSpeechText}
-                      lang={questionSpeechLang}
-                      spokenAudioEnabled={spokenAudio}
-                      speechSpeed={speechSpeed}
-                    />
-                    <p className="text-lg font-extrabold text-[var(--text-primary)]">
-                      {currentExercise.question_text}
-                    </p>
+
+                  <div className="flex w-full flex-1 items-center justify-between gap-3 rounded-2xl border-2 border-[var(--border-color)] bg-[var(--bg-card)] px-4 py-3.5 shadow-xs">
+                    <div className="flex items-center gap-3.5">
+                      <SpeakerButton
+                        text={questionSpeechText}
+                        lang={questionSpeechLang}
+                        spokenAudioEnabled={spokenAudio}
+                        speechSpeed={speechSpeed}
+                      />
+                      <div>
+                        <span className="inline-block rounded-lg bg-[var(--bg-subtle)] px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-[var(--text-secondary)]">
+                          {getLangDisplayBadge(questionSpeechLang)}
+                        </span>
+                        <p className="mt-1 text-xl font-black text-[var(--text-primary)] sm:text-2xl">
+                          {currentExercise.question_text}
+                        </p>
+                      </div>
+                    </div>
                   </div>
                 </div>
               )}
 
+            {/* D. Answer Options */}
             {/* 1. MULTIPLE CHOICE */}
             {currentExercise.exercise_type === "multiple_choice" && (
-              <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="mt-6 grid grid-cols-1 gap-3.5 sm:grid-cols-2">
                 {((currentExercise.options as string[]) || []).map(
                   (option, idx) => {
-                    const active = selectedChoice === option;
+                    const isSelected = selectedChoice === option;
+                    const correctStr =
+                      typeof feedback?.correct_answer === "string"
+                        ? feedback.correct_answer
+                        : null;
+                    const isCorrectCard =
+                      !!feedback && correctStr === option;
+                    const isWrongSelected =
+                      !!feedback && !feedback.is_correct && isSelected;
+
+                    const optionLang = /[\u0900-\u097F]/.test(option)
+                      ? "hi-IN"
+                      : questionSpeechLang === "en-GB"
+                      ? targetCourseSpeechLang
+                      : "en-GB";
+
+                    const cardClasses = isCorrectCard
+                      ? "border-[#58CC02] bg-[#58CC02]/15 text-[#58CC02]"
+                      : isWrongSelected
+                      ? "border-[#FF4B4B] bg-[#FF4B4B]/15 text-[#FF4B4B]"
+                      : isSelected
+                      ? "border-[#1CB0F6] bg-[var(--nav-active-bg)] text-[var(--nav-active-text)]"
+                      : "border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)]";
+
                     return (
                       <div
                         key={option}
-                        className={`flex items-center justify-between gap-2 rounded-2xl border-2 border-b-4 px-4 py-3.5 transition ${
-                          active
-                            ? "border-[#1CB0F6] bg-[var(--nav-active-bg)] text-[var(--nav-active-text)]"
-                            : "border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
-                        }`}
+                        className={`flex min-h-[70px] items-center justify-between gap-2 rounded-2xl border-2 border-b-4 px-4 py-3 transition ${cardClasses}`}
                       >
                         <button
                           type="button"
                           disabled={!!feedback}
                           onClick={() => setSelectedChoice(option)}
-                          className="flex flex-1 items-center gap-3 text-left text-base font-extrabold"
+                          className="flex h-full flex-1 items-center gap-3 text-left text-base font-extrabold sm:text-lg"
                         >
                           <span
-                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border-2 text-xs font-black ${
-                              active
+                            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border-2 text-xs font-black ${
+                              isCorrectCard
+                                ? "border-[#58CC02] bg-[#58CC02] text-white"
+                                : isWrongSelected
+                                ? "border-[#FF4B4B] bg-[#FF4B4B] text-white"
+                                : isSelected
                                 ? "border-[#1CB0F6] bg-[var(--bg-card)] text-[#1CB0F6]"
                                 : "border-[var(--border-color)] text-[var(--text-muted)]"
                             }`}
                           >
-                            {idx + 1}
+                            {isCorrectCard
+                              ? "✓"
+                              : isWrongSelected
+                              ? "✕"
+                              : idx + 1}
                           </span>
                           <span>{option}</span>
                         </button>
+
                         <SpeakerButton
                           text={option}
-                          lang={
-                            /[\u0900-\u097F]/.test(option)
-                              ? "hi-IN"
-                              : questionSpeechLang === "en-GB"
-                              ? targetCourseSpeechLang
-                              : "en-GB"
-                          }
+                          lang={optionLang}
                           spokenAudioEnabled={spokenAudio}
                           speechSpeed={speechSpeed}
                           size="sm"
@@ -779,10 +999,10 @@ function LessonPlayerContent() {
                   .join(" ");
                 return (
                   <div className="mt-6">
-                    <div className="flex min-h-[84px] items-center justify-between gap-3 rounded-2xl border-2 border-[var(--border-color)] bg-[var(--bg-subtle)] p-4">
+                    <div className="flex min-h-[88px] items-center justify-between gap-3 rounded-2xl border-2 border-[var(--border-color)] bg-[var(--bg-subtle)] p-4">
                       {selectedWordIndices.length === 0 ? (
                         <p className="text-sm font-bold text-[var(--text-muted)]">
-                          Tap words below to build your translation...
+                          Tap word tiles below to construct your translation...
                         </p>
                       ) : (
                         <div className="flex flex-wrap gap-2">
@@ -838,7 +1058,7 @@ function LessonPlayerContent() {
                             className={`rounded-xl border-2 border-b-4 px-4 py-2.5 text-base font-extrabold transition ${
                               isUsed
                                 ? "border-[var(--border-color)] bg-[var(--border-color)] text-transparent select-none"
-                                : "border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:translate-y-[2px] active:border-b-2"
+                                : "border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] active:translate-y-[2px] active:border-b-2"
                             }`}
                           >
                             {word}
@@ -873,7 +1093,7 @@ function LessonPlayerContent() {
                             type="button"
                             disabled={isMatched || submitting || !!feedback}
                             onClick={() => onTapLeftPair(item)}
-                            className={`w-full rounded-2xl border-2 border-b-4 px-4 py-3.5 text-center text-base font-extrabold transition ${
+                            className={`min-h-[60px] w-full rounded-2xl border-2 border-b-4 px-4 py-3 text-center text-base font-extrabold transition ${
                               isWrong
                                 ? "animate-shake border-[#FF4B4B] bg-[#FFDFE0] text-[#EA2B2B]"
                                 : isMatched
@@ -901,7 +1121,7 @@ function LessonPlayerContent() {
                             type="button"
                             disabled={isMatched || submitting || !!feedback}
                             onClick={() => onTapRightPair(item)}
-                            className={`w-full rounded-2xl border-2 border-b-4 px-4 py-3.5 text-center text-base font-extrabold transition ${
+                            className={`min-h-[60px] w-full rounded-2xl border-2 border-b-4 px-4 py-3 text-center text-base font-extrabold transition ${
                               isWrong
                                 ? "animate-shake border-[#FF4B4B] bg-[#FFDFE0] text-[#EA2B2B]"
                                 : isMatched
@@ -931,14 +1151,14 @@ function LessonPlayerContent() {
                 }`;
                 return (
                   <div className="mt-6">
-                    <div className="flex items-center justify-between gap-3 rounded-2xl border-2 border-[var(--border-color)] bg-[var(--bg-subtle)] p-6">
+                    <div className="flex items-center justify-between gap-3 rounded-2xl border-2 border-[var(--border-color)] bg-[var(--bg-subtle)] p-5">
                       <SpeakerButton
                         text={fullSentence}
                         lang={targetCourseSpeechLang}
                         spokenAudioEnabled={spokenAudio}
                         speechSpeed={speechSpeed}
                       />
-                      <div className="flex-1 text-center text-xl font-extrabold text-[var(--text-primary)]">
+                      <div className="flex-1 text-center text-xl font-black text-[var(--text-primary)]">
                         <span>{parts[0]}</span>
                         <span
                           className={`mx-1.5 inline-block min-w-[96px] rounded-xl border-2 px-3 py-1 ${
@@ -953,24 +1173,51 @@ function LessonPlayerContent() {
                       </div>
                     </div>
 
-                    <div className="mt-6 grid grid-cols-2 gap-3">
+                    <div className="mt-6 grid grid-cols-2 gap-3.5">
                       {((currentExercise.options as string[]) || []).map(
-                        (opt) => {
+                        (opt, idx) => {
                           const active = selectedChoice === opt;
+                          const correctStr =
+                            typeof feedback?.correct_answer === "string"
+                              ? feedback.correct_answer
+                              : null;
+                          const isCorrectCard =
+                            !!feedback && correctStr === opt;
+                          const isWrongSelected =
+                            !!feedback && !feedback.is_correct && active;
+
                           return (
-                            <button
+                            <div
                               key={opt}
-                              type="button"
-                              disabled={!!feedback}
-                              onClick={() => setSelectedChoice(opt)}
-                              className={`rounded-2xl border-2 border-b-4 px-4 py-3.5 text-center text-base font-extrabold transition active:translate-y-[2px] active:border-b-2 ${
-                                active
+                              className={`flex min-h-[64px] items-center justify-between gap-2 rounded-2xl border-2 border-b-4 px-4 py-3 transition ${
+                                isCorrectCard
+                                  ? "border-[#58CC02] bg-[#58CC02]/15 text-[#58CC02]"
+                                  : isWrongSelected
+                                  ? "border-[#FF4B4B] bg-[#FF4B4B]/15 text-[#FF4B4B]"
+                                  : active
                                   ? "border-[#1CB0F6] bg-[var(--nav-active-bg)] text-[var(--nav-active-text)]"
                                   : "border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
                               }`}
                             >
-                              {opt}
-                            </button>
+                              <button
+                                type="button"
+                                disabled={!!feedback}
+                                onClick={() => setSelectedChoice(opt)}
+                                className="flex flex-1 items-center gap-2.5 text-left text-base font-extrabold"
+                              >
+                                <span className="text-xs font-black text-[var(--text-muted)]">
+                                  {idx + 1}.
+                                </span>
+                                <span>{opt}</span>
+                              </button>
+                              <SpeakerButton
+                                text={opt}
+                                lang={targetCourseSpeechLang}
+                                spokenAudioEnabled={spokenAudio}
+                                speechSpeed={speechSpeed}
+                                size="sm"
+                              />
+                            </div>
                           );
                         }
                       )}
@@ -1004,29 +1251,17 @@ function LessonPlayerContent() {
               </div>
             )}
 
-            {/* Optional Hint Pill */}
-            {currentExercise.hint && !feedback && (
-              <div className="mt-4">
-                {showHint ? (
-                  <p className="inline-block rounded-xl bg-[#FFC800]/20 px-3.5 py-2 text-xs font-extrabold text-[#CC8B00]">
-                    💡 Hint: {currentExercise.hint}
-                  </p>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setShowHint(true)}
-                    className="text-xs font-extrabold uppercase tracking-wider text-[#1CB0F6] hover:underline"
-                  >
-                    💡 Need a hint?
-                  </button>
-                )}
+            {/* Revealed Hint Box */}
+            {currentExercise.hint && showHint && !feedback && (
+              <div className="mt-4 animate-pop-in rounded-2xl border-2 border-[#FFC800] bg-[#FFC800]/15 px-4 py-2.5 text-xs font-extrabold text-[#CC8B00]">
+                💡 Hint: {currentExercise.hint}
               </div>
             )}
           </div>
         )}
       </main>
 
-      {/* Bottom Action Bar / Slide-Up Feedback Banner */}
+      {/* E. Bottom Action Bar / Slide-Up Feedback Banner */}
       <footer
         className={`border-t-2 px-4 py-5 transition-colors sm:px-6 ${
           feedback
@@ -1041,17 +1276,28 @@ function LessonPlayerContent() {
         <div className="mx-auto flex max-w-4xl flex-col items-center justify-between gap-4 sm:flex-row">
           {!feedback ? (
             <>
-              <div className="text-sm font-bold text-[var(--text-muted)]">
-                {currentExercise?.exercise_type === "match_pairs"
-                  ? "Tap matching pairs above to continue"
-                  : "Check your answer when ready"}
+              <div className="flex items-center gap-3">
+                {currentExercise?.hint && (
+                  <button
+                    type="button"
+                    onClick={() => setShowHint((v) => !v)}
+                    className="rounded-2xl border-2 border-[var(--border-color)] border-b-4 bg-[var(--bg-card)] px-4 py-2.5 text-xs font-black uppercase tracking-wider text-[#1CB0F6] transition hover:bg-[var(--bg-subtle)] active:translate-y-[1px]"
+                  >
+                    💡 {showHint ? "Hide Hint" : "Hint"}
+                  </button>
+                )}
+                <span className="text-xs font-bold text-[var(--text-muted)]">
+                  {currentExercise?.exercise_type === "match_pairs"
+                    ? "Match all pairs above to continue"
+                    : "Select or enter your answer"}
+                </span>
               </div>
               {currentExercise?.exercise_type !== "match_pairs" && (
                 <button
                   type="button"
                   disabled={!hasReadyAnswer() || submitting}
                   onClick={handleCheckAnswer}
-                  className="w-full rounded-2xl border-2 border-[#46A302] border-b-4 bg-[#58CC02] px-10 py-3.5 text-sm font-extrabold uppercase tracking-wider text-white transition active:translate-y-[2px] active:border-b-2 disabled:cursor-not-allowed disabled:border-[var(--border-color)] disabled:bg-[var(--node-locked-bg)] disabled:text-[var(--text-muted)] sm:w-auto"
+                  className="w-full rounded-2xl border-2 border-[#46A302] border-b-4 bg-[#58CC02] px-10 py-3.5 text-sm font-black uppercase tracking-wider text-white transition active:translate-y-[2px] active:border-b-2 disabled:cursor-not-allowed disabled:border-[var(--border-color)] disabled:bg-[var(--node-locked-bg)] disabled:text-[var(--text-muted)] sm:w-auto"
                 >
                   {submitting ? "Checking..." : "Check"}
                 </button>
@@ -1078,7 +1324,7 @@ function LessonPlayerContent() {
                     >
                       {feedback.is_correct
                         ? "Nicely done!"
-                        : `Correct answer: ${
+                        : `Correct solution: ${
                             typeof feedback.correct_answer === "string"
                               ? feedback.correct_answer
                               : "Matched pairs"
@@ -1090,7 +1336,9 @@ function LessonPlayerContent() {
                         lang={
                           /[\u0900-\u097F]/.test(feedback.correct_answer)
                             ? "hi-IN"
-                            : targetCourseSpeechLang
+                            : questionSpeechLang === "en-GB"
+                            ? targetCourseSpeechLang
+                            : "en-GB"
                         }
                         spokenAudioEnabled={spokenAudio}
                         speechSpeed={speechSpeed}
@@ -1116,7 +1364,7 @@ function LessonPlayerContent() {
                 type="button"
                 disabled={submitting}
                 onClick={handleContinue}
-                className={`w-full rounded-2xl border-2 border-b-4 px-10 py-3.5 text-sm font-extrabold uppercase tracking-wider text-white transition active:translate-y-[2px] active:border-b-2 sm:w-auto ${
+                className={`w-full rounded-2xl border-2 border-b-4 px-10 py-3.5 text-sm font-black uppercase tracking-wider text-white transition active:translate-y-[2px] active:border-b-2 sm:w-auto ${
                   feedback.is_correct
                     ? "border-[#46A302] bg-[#58CC02]"
                     : "border-[#EA2B2B] bg-[#FF4B4B]"
