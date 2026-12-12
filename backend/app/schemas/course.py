@@ -32,6 +32,9 @@ class UnitPathSchema(BaseModel):
     description: str
     color: str
     order_index: int
+    completed_skills: int = 0
+    total_skills: int = 0
+    is_completed: bool = False
     skills: List[SkillPathSchema]
 
 
@@ -42,6 +45,10 @@ class CourseSchema(BaseModel):
     from_language: str
     flag_emoji: str
     description: Optional[str] = None
+    completed_skills: int = 0
+    total_skills: int = 0
+    completed_lessons: int = 0
+    total_lessons: int = 0
 
 
 class LearningPathResponse(BaseModel):

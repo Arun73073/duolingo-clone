@@ -71,17 +71,19 @@ def sync_hearts(stats: UserStats, db: Session) -> Optional[int]:
 def normalize_text(text: str) -> str:
     """
     Normalize text for beginner-friendly answer checking:
-    lowercase, strip accents, remove punctuation, and collapse spaces.
+    keep Devanagari matras intact (NFC), strip only Latin accents,
+    remove punctuation (including Hindi danda '।'), and collapse spaces.
     """
-    cleaned = str(text or "").strip().lower()
-    # Remove accents (e.g. 'sí' -> 'si', 'adiós' -> 'adios')
+    cleaned = unicodedata.normalize("NFC", str(text or "").strip().lower())
+    # Strip Latin combining accents without removing Devanagari vowel signs/halant
     cleaned = "".join(
         ch
         for ch in unicodedata.normalize("NFD", cleaned)
-        if unicodedata.category(ch) != "Mn"
+        if not (unicodedata.category(ch) == "Mn" and 0x0300 <= ord(ch) <= 0x036F)
     )
-    # Remove common punctuation while keeping apostrophes inside words
-    cleaned = re.sub(r"[.,!?¡¿\"'’`]", "", cleaned)
+    cleaned = unicodedata.normalize("NFC", cleaned)
+    # Remove common punctuation including Hindi danda (।)
+    cleaned = re.sub(r"[.,!?¡¿।\"'’`]", "", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned
 
@@ -181,10 +183,10 @@ def update_streak_and_daily_activity(
 
 def update_skill_progress_after_lesson(
     db: Session, user: User, lesson: Lesson
-) -> Tuple[bool, Optional[str]]:
+) -> Tuple[bool, bool, Optional[str]]:
     """
     Recalculate progress for the lesson's skill and unlock the next skill if completed.
-    Returns (skill_completed, unlocked_next_skill_title).
+    Returns (skill_completed, unit_completed, unlocked_next_skill_title).
     """
     skill = lesson.skill
     all_lessons = (
@@ -228,10 +230,11 @@ def update_skill_progress_after_lesson(
     progress.total_lessons = len(all_lessons)
     progress.is_unlocked = True
     progress.is_completed = progress.completed_lessons >= progress.total_lessons
+    db.flush()
 
     unlocked_next_skill_title = None
     if progress.is_completed:
-        # Find the next skill in course order (same unit or next unit)
+        # Find the next skill in the SAME course order (same unit or next unit)
         ordered_skills = (
             db.query(Skill)
             .join(Unit, Skill.unit_id == Unit.id)
@@ -250,13 +253,57 @@ def update_skill_progress_after_lesson(
                     )
                     .first()
                 )
-                if next_progress and not next_progress.is_unlocked:
+                if not next_progress:
+                    next_progress = UserSkillProgress(
+                        user_id=user.id,
+                        skill_id=next_skill.id,
+                        completed_lessons=0,
+                        total_lessons=len(next_skill.lessons),
+                        is_unlocked=True,
+                        is_completed=False,
+                    )
+                    db.add(next_progress)
+                    unlocked_next_skill_title = next_skill.title
+                elif not next_progress.is_unlocked:
                     next_progress.is_unlocked = True
                     unlocked_next_skill_title = next_skill.title
                 break
 
+    # Check whether every skill in this unit is now completed
+    unit_skill_ids = [s.id for s in skill.unit.skills]
+    completed_unit_skills = (
+        db.query(UserSkillProgress)
+        .filter(
+            UserSkillProgress.user_id == user.id,
+            UserSkillProgress.skill_id.in_(unit_skill_ids),
+            UserSkillProgress.is_completed == True,  # noqa: E712
+        )
+        .count()
+    )
+    unit_completed = len(unit_skill_ids) > 0 and completed_unit_skills >= len(
+        unit_skill_ids
+    )
+
     skill_newly_completed = progress.is_completed and not was_already_completed
-    return skill_newly_completed, unlocked_next_skill_title
+    return skill_newly_completed, unit_completed, unlocked_next_skill_title
+
+
+def has_completed_any_unit(db: Session, user: User) -> bool:
+    """Return True if the user has completed all skills in at least one unit."""
+    completed_skill_ids = {
+        row.skill_id
+        for row in db.query(UserSkillProgress)
+        .filter(
+            UserSkillProgress.user_id == user.id,
+            UserSkillProgress.is_completed == True,  # noqa: E712
+        )
+        .all()
+    }
+    for unit in db.query(Unit).all():
+        unit_skill_ids = [s.id for s in unit.skills]
+        if unit_skill_ids and all(sid in completed_skill_ids for sid in unit_skill_ids):
+            return True
+    return False
 
 
 def unlock_eligible_achievements(
@@ -280,11 +327,15 @@ def unlock_eligible_achievements(
         .all()
     }
 
+    unit_done = has_completed_any_unit(db, user)
     newly_unlocked: List[Achievement] = []
     all_achievements = db.query(Achievement).order_by(Achievement.id.asc()).all()
 
     for ach in all_achievements:
         if ach.id in already_unlocked_ids:
+            continue
+
+        if ach.code == "unit_complete" and not unit_done:
             continue
 
         qualified = True
@@ -306,3 +357,65 @@ def unlock_eligible_achievements(
             newly_unlocked.append(ach)
 
     return newly_unlocked
+
+
+def compute_daily_quests(db: Session, user: User, stats: UserStats) -> list:
+    """Compute today's 3 daily quests from real database activity."""
+    today = date.today()
+    today_start = datetime.combine(today, datetime.min.time())
+
+    daily = (
+        db.query(DailyActivity)
+        .filter(
+            DailyActivity.user_id == user.id,
+            DailyActivity.activity_date == today,
+        )
+        .first()
+    )
+    today_xp = daily.xp_earned if daily else 0
+    today_lessons = daily.lessons_completed if daily else 0
+
+    today_perfect = (
+        db.query(LessonAttempt)
+        .filter(
+            LessonAttempt.user_id == user.id,
+            LessonAttempt.is_completed == True,  # noqa: E712
+            LessonAttempt.mistakes_count == 0,
+            LessonAttempt.completed_at >= today_start,
+        )
+        .count()
+    )
+
+    xp_target = max(10, stats.daily_xp_goal)
+    return [
+        {
+            "id": "daily_xp",
+            "title": f"Earn {xp_target} XP today",
+            "description": "Complete lessons in any language course.",
+            "icon": "⚡",
+            "current": min(today_xp, xp_target),
+            "target": xp_target,
+            "reward_label": "+10 Gems",
+            "is_completed": today_xp >= xp_target,
+        },
+        {
+            "id": "two_lessons",
+            "title": "Complete 2 lessons today",
+            "description": "Stay consistent with bite-sized practice.",
+            "icon": "📚",
+            "current": min(today_lessons, 2),
+            "target": 2,
+            "reward_label": "+15 Gems",
+            "is_completed": today_lessons >= 2,
+        },
+        {
+            "id": "perfect_lesson",
+            "title": "Score a perfect lesson",
+            "description": "Finish a lesson with 0 mistakes today.",
+            "icon": "🎯",
+            "current": min(today_perfect, 1),
+            "target": 1,
+            "reward_label": "+5 Bonus XP",
+            "is_completed": today_perfect >= 1,
+        },
+    ]

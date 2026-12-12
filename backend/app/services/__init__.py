@@ -1,5 +1,6 @@
 from app.services.gamification import (
     HEART_REFILL_GEM_COST,
+    compute_daily_quests,
     get_current_user,
     sync_hearts,
     unlock_eligible_achievements,
@@ -10,6 +11,7 @@ from app.services.gamification import (
 
 __all__ = [
     "HEART_REFILL_GEM_COST",
+    "compute_daily_quests",
     "get_current_user",
     "sync_hearts",
     "unlock_eligible_achievements",

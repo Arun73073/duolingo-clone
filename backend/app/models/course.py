@@ -10,7 +10,7 @@ class Course(Base):
     title = Column(String, nullable=False)
     language_code = Column(String, nullable=False, unique=True)
     from_language = Column(String, default="English", nullable=False)
-    flag_emoji = Column(String, default="🇪🇸", nullable=False)
+    flag_emoji = Column(String, default="🇮🇳", nullable=False)
     description = Column(String, nullable=True)
 
     units = relationship(

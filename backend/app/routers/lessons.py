@@ -304,8 +304,8 @@ def complete_lesson(attempt_id: int, db: Session = Depends(get_db)):
     db.flush()
 
     today_xp = update_streak_and_daily_activity(db, user, stats, xp_earned)
-    skill_completed, unlocked_next_skill_title = update_skill_progress_after_lesson(
-        db, user, lesson
+    skill_completed, unit_completed, unlocked_next_skill_title = (
+        update_skill_progress_after_lesson(db, user, lesson)
     )
     db.flush()
 
@@ -328,6 +328,7 @@ def complete_lesson(attempt_id: int, db: Session = Depends(get_db)):
         today_xp=today_xp,
         daily_xp_goal=stats.daily_xp_goal,
         skill_completed=skill_completed,
+        unit_completed=unit_completed,
         unlocked_next_skill_title=unlocked_next_skill_title,
         newly_unlocked_achievements=[
             AchievementSchema(

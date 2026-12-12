@@ -26,7 +26,9 @@ class UserStats(Base):
     last_activity_date = Column(Date, nullable=True)
 
     # Simple learner settings persisted in database
+    active_course_id = Column(Integer, ForeignKey("courses.id"), nullable=True)
     sound_effects = Column(Boolean, default=True, nullable=False)
+    animations_enabled = Column(Boolean, default=True, nullable=False)
     daily_reminder = Column(Boolean, default=True, nullable=False)
 
     user = relationship("User", back_populates="stats")

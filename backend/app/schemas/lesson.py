@@ -70,5 +70,6 @@ class CompleteLessonResponse(BaseModel):
     today_xp: int
     daily_xp_goal: int
     skill_completed: bool
+    unit_completed: bool = False
     unlocked_next_skill_title: Optional[str] = None
     newly_unlocked_achievements: List[AchievementSchema]

@@ -17,10 +17,12 @@ from app.schemas.lesson import (
 from app.schemas.user import (
     AchievementSchema,
     DailyActivitySchema,
+    DailyQuestSchema,
     LeaderboardEntrySchema,
     RefillHeartsRequest,
     RefillHeartsResponse,
     SettingsUpdateRequest,
+    SwitchCourseRequest,
     UserProfileSchema,
     UserStatsSchema,
 )
@@ -32,6 +34,7 @@ __all__ = [
     "CompleteLessonResponse",
     "CourseSchema",
     "DailyActivitySchema",
+    "DailyQuestSchema",
     "ExercisePublicSchema",
     "LeaderboardEntrySchema",
     "LearningPathResponse",
@@ -43,6 +46,7 @@ __all__ = [
     "SkillPathSchema",
     "SubmitAnswerRequest",
     "SubmitAnswerResponse",
+    "SwitchCourseRequest",
     "UnitPathSchema",
     "UserProfileSchema",
     "UserStatsSchema",

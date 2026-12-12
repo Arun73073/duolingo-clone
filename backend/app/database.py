@@ -1,5 +1,5 @@
 import os
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 # Use DATABASE_URL from environment in production, or local SQLite file in development
@@ -20,6 +20,29 @@ SessionLocal = sessionmaker(
 )
 
 Base = declarative_base()
+
+
+def ensure_sqlite_columns(target_engine=engine) -> None:
+    """Safely add new columns to existing SQLite tables if upgrading an older DB."""
+    if not str(target_engine.url).startswith("sqlite"):
+        return
+
+    with target_engine.connect() as conn:
+        cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(user_stats)")).fetchall()
+        }
+        if not cols:
+            return
+        if "active_course_id" not in cols:
+            conn.execute(text("ALTER TABLE user_stats ADD COLUMN active_course_id INTEGER"))
+        if "animations_enabled" not in cols:
+            conn.execute(
+                text(
+                    "ALTER TABLE user_stats ADD COLUMN animations_enabled BOOLEAN NOT NULL DEFAULT 1"
+                )
+            )
+        conn.commit()
 
 
 def get_db():

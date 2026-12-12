@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import (
     Achievement,
+    Course,
     DailyActivity,
     LessonAttempt,
     User,
@@ -14,17 +15,25 @@ from app.models import (
     UserSkillProgress,
     UserStats,
 )
+from app.routers.courses import build_course_summaries
 from app.schemas import (
     AchievementSchema,
     DailyActivitySchema,
+    DailyQuestSchema,
     LeaderboardEntrySchema,
     RefillHeartsRequest,
     RefillHeartsResponse,
     SettingsUpdateRequest,
+    SwitchCourseRequest,
     UserProfileSchema,
     UserStatsSchema,
 )
-from app.services import HEART_REFILL_GEM_COST, get_current_user, sync_hearts
+from app.services import (
+    HEART_REFILL_GEM_COST,
+    compute_daily_quests,
+    get_current_user,
+    sync_hearts,
+)
 from app.services.gamification import utc_now
 
 router = APIRouter(prefix="/api", tags=["Users, Gamification & Leaderboard"])
@@ -85,21 +94,30 @@ def get_my_profile(db: Session = Depends(get_db)):
         for ach in all_achievements
     ]
 
-    recent_activity_rows = (
-        db.query(DailyActivity)
-        .filter(DailyActivity.user_id == user.id)
-        .order_by(DailyActivity.activity_date.desc())
-        .limit(7)
-        .all()
-    )
-    recent_activity = [
-        DailyActivitySchema(
-            activity_date=row.activity_date,
-            xp_earned=row.xp_earned,
-            lessons_completed=row.lessons_completed,
+    # Build a full 7-day calendar window (today and the previous 6 days)
+    activity_by_date = {
+        row.activity_date: row
+        for row in db.query(DailyActivity)
+        .filter(
+            DailyActivity.user_id == user.id,
+            DailyActivity.activity_date >= today - timedelta(days=6),
         )
-        for row in reversed(recent_activity_rows)
-    ]
+        .all()
+    }
+    recent_activity: List[DailyActivitySchema] = []
+    for offset in range(6, -1, -1):
+        d = today - timedelta(days=offset)
+        row = activity_by_date.get(d)
+        recent_activity.append(
+            DailyActivitySchema(
+                activity_date=d,
+                xp_earned=row.xp_earned if row else 0,
+                lessons_completed=row.lessons_completed if row else 0,
+            )
+        )
+
+    quests_data = compute_daily_quests(db, user, stats)
+    courses_progress = build_course_summaries(db, user)
 
     return UserProfileSchema(
         id=user.id,
@@ -120,12 +138,30 @@ def get_my_profile(db: Session = Depends(get_db)):
             today_xp=today_xp,
             last_activity_date=stats.last_activity_date,
             next_heart_in_seconds=next_heart_seconds,
+            active_course_id=stats.active_course_id,
             sound_effects=stats.sound_effects,
+            animations_enabled=stats.animations_enabled,
             daily_reminder=stats.daily_reminder,
         ),
         achievements=achievement_list,
         recent_activity=recent_activity,
+        courses_progress=courses_progress,
+        daily_quests=[DailyQuestSchema(**q) for q in quests_data],
     )
+
+
+@router.patch("/users/me/course", response_model=UserProfileSchema)
+def switch_active_course(
+    payload: SwitchCourseRequest, db: Session = Depends(get_db)
+):
+    user = get_current_user(db)
+    course = db.query(Course).filter(Course.id == payload.course_id).first()
+    if not course:
+        raise HTTPException(status_code=404, detail="Course not found.")
+
+    user.stats.active_course_id = course.id
+    db.commit()
+    return get_my_profile(db)
 
 
 @router.patch("/users/me/settings", response_model=UserProfileSchema)
@@ -139,8 +175,17 @@ def update_my_settings(
         user.display_name = payload.display_name.strip()
     if payload.daily_xp_goal is not None:
         stats.daily_xp_goal = payload.daily_xp_goal
+    if payload.active_course_id is not None:
+        course = (
+            db.query(Course).filter(Course.id == payload.active_course_id).first()
+        )
+        if not course:
+            raise HTTPException(status_code=404, detail="Selected course not found.")
+        stats.active_course_id = course.id
     if payload.sound_effects is not None:
         stats.sound_effects = payload.sound_effects
+    if payload.animations_enabled is not None:
+        stats.animations_enabled = payload.animations_enabled
     if payload.daily_reminder is not None:
         stats.daily_reminder = payload.daily_reminder
 
@@ -179,7 +224,6 @@ def refill_hearts(payload: RefillHeartsRequest, db: Session = Depends(get_db)):
             message=f"Hearts refilled to {stats.max_hearts} for {HEART_REFILL_GEM_COST} gems!",
         )
 
-    # Free quick practice / recharge option so learners are never stuck
     stats.hearts = stats.max_hearts
     stats.hearts_updated_at = utc_now()
     db.commit()

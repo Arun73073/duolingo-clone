@@ -4,15 +4,16 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 import app.models  # noqa: F401 - ensures all SQLAlchemy models are registered
-from app.database import Base, SessionLocal, engine
+from app.database import Base, SessionLocal, engine, ensure_sqlite_columns
 from app.routers import courses_router, lessons_router, users_router
 from app.seed import seed_database
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # Create tables and seed starter data automatically on startup
+    # Create tables, migrate columns if needed, and seed starter data on startup
     Base.metadata.create_all(bind=engine)
+    ensure_sqlite_columns(engine)
     db = SessionLocal()
     try:
         seed_database(db)
@@ -23,10 +24,10 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="Duolingo Clone API", lifespan=lifespan)
 
-# Allow local dev and production frontend origins via CORS_ORIGINS env var
+# Allow local dev (ports 3000 and 3001) and production frontend origins via CORS_ORIGINS
 raw_origins = os.getenv(
     "CORS_ORIGINS",
-    "http://localhost:3000,http://127.0.0.1:3000",
+    "http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001,http://127.0.0.1:3001",
 )
 allowed_origins = [origin.strip() for origin in raw_origins.split(",") if origin.strip()]
 

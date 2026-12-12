@@ -9,7 +9,7 @@ It reproduces Duolingo's playful learning path, interactive lesson engine, backe
 ## Features Implemented
 
 ### 1. Learning Path & Dashboard (`/`)
-- **Spanish Course** with 3 structured Units, 7 Skills, 14 Lessons, and 70 interactive Exercises.
+- **Hindi Course** with 3 structured Units, 7 Skills, 14 Lessons, and 70 interactive Exercises (using Devanagari script).
 - **Winding Duolingo Skill Tree** with circular 3D nodes, SVG progress rings, and **Completed**, **Available (`START`)**, and **Locked** states.
 - **Unit Banners & Guidebooks** with quick grammar and vocabulary tips per unit.
 - **Top & Side Gamification HUD**: Active course flag, Streak counter, Gems, Hearts (with interactive refill modal), Total XP, and Daily XP Goal progress bar.
@@ -18,7 +18,7 @@ It reproduces Duolingo's playful learning path, interactive lesson engine, backe
 All **5 mandatory exercise types** are included in every lesson:
 1. **Multiple Choice** — Tactile option cards with keyboard-numbered badges.
 2. **Translate Using Word Bank** — Clickable word tiles that build your answer sentence.
-3. **Match Pairs** — Tap Spanish and English cards to match pairs with instant backend validation and heart deduction on mismatch.
+3. **Match Pairs** — Tap Hindi and English cards to match pairs with instant backend validation and heart deduction on mismatch.
 4. **Fill in the Blank** — Inline sentence blank highlighted as you select an option.
 5. **Type the Answer** — Free-text input with beginner-friendly normalization (case, punctuation, and accent-tolerant).
 
@@ -60,7 +60,7 @@ duolingo-clone/
 │   │   ├── services/        # Gamification, heart regen, answer checking
 │   │   ├── database.py      # SQLite engine & session setup
 │   │   ├── main.py          # FastAPI app, CORS, startup seeding
-│   │   └── seed.py          # Starter Spanish course, users, achievements
+│   │   └── seed.py          # Starter Hindi course, users, achievements
 │   ├── tests/
 │   │   └── test_api.py      # End-to-end backend API tests
 │   ├── .env.example
@@ -82,7 +82,7 @@ duolingo-clone/
 
 - `users`: Learner accounts (`username`, `display_name`, `email`, `avatar_color`)
 - `user_stats`: Gamification state (`xp`, `hearts`, `max_hearts`, `gems`, `current_streak`, `longest_streak`, `daily_xp_goal`, settings flags)
-- `courses`: Language courses (`Spanish`)
+- `courses`: Language courses (`Hindi`)
 - `units`: Ordered course units
 - `skills`: Ordered skills inside units with icons and guidebook tips
 - `lessons`: Ordered lessons inside skills with XP rewards
