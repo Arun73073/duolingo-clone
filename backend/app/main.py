@@ -1,11 +1,14 @@
 import os
 from contextlib import asynccontextmanager
+from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+load_dotenv()
+
 import app.models  # noqa: F401 - ensures all SQLAlchemy models are registered
 from app.database import Base, SessionLocal, engine, ensure_sqlite_columns
-from app.routers import courses_router, lessons_router, users_router
+from app.routers import courses_router, lessons_router, tts_router, users_router
 from app.seed import seed_database
 
 
@@ -42,6 +45,7 @@ app.add_middleware(
 
 app.include_router(courses_router)
 app.include_router(lessons_router)
+app.include_router(tts_router)
 app.include_router(users_router)
 
 

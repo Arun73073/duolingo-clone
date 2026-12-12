@@ -104,6 +104,18 @@ export function claimUnitChest(unitId: number): Promise<ClaimChestResponse> {
   });
 }
 
+export interface TtsStatusResponse {
+  provider: string;
+  provider_label: string;
+  english_voice: string;
+  voices: Record<string, string>;
+  configured: boolean;
+}
+
+export function getTtsStatus(): Promise<TtsStatusResponse> {
+  return apiRequest<TtsStatusResponse>("/api/tts/status");
+}
+
 export function refillHearts(
   method: "gems" | "practice"
 ): Promise<RefillHeartsResponse> {

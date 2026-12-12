@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -11,6 +12,7 @@ from app.main import app
 from app.models import Course, LessonAttempt, Skill, Unit, User, UserSkillProgress
 from app.seed import seed_database
 from app.services.gamification import normalize_text
+from app.services.tts import MEMORY_AUDIO_CACHE, build_ssml, normalize_speech_lang
 
 
 class DuolingoBackendTests(unittest.TestCase):
@@ -332,6 +334,83 @@ class DuolingoBackendTests(unittest.TestCase):
         self.assertEqual(db.query(User).count(), 7)
         self.assertEqual(db.query(UserSkillProgress).count(), 72)
         db.close()
+
+    def test_tts_british_ssml_and_endpoint_caching(self):
+        # All English variants normalize strictly to British English (en-GB)
+        self.assertEqual(normalize_speech_lang("en-US"), "en-GB")
+        self.assertEqual(normalize_speech_lang("en-GB"), "en-GB")
+        self.assertEqual(normalize_speech_lang("hi-IN"), "hi-IN")
+        self.assertEqual(normalize_speech_lang("es-ES"), "es-ES")
+        self.assertEqual(normalize_speech_lang("fr-FR"), "fr-FR")
+
+        # Verify SSML keeps exact displayed words and adds British IPA + pauses
+        ssml = build_ssml(
+            "Where is the nearest railway station? I will check my schedule on Wednesday.",
+            "en-GB",
+            "normal",
+            "en-GB-SoniaNeural",
+        )
+        self.assertIn('xml:lang="en-GB"', ssml)
+        self.assertIn("en-GB-SoniaNeural", ssml)
+        self.assertIn('<phoneme alphabet="ipa" ph="ˈʃɛdjuːl">schedule</phoneme>', ssml)
+        self.assertIn('<phoneme alphabet="ipa" ph="ˈwɛnzdeɪ">Wednesday</phoneme>', ssml)
+        self.assertIn('<break time="280ms"/>', ssml)
+
+        # Without keys configured, /api/tts/status reports browser fallback and /api/tts returns 503 cleanly
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AZURE_SPEECH_KEY", None)
+            os.environ.pop("AZURE_SPEECH_REGION", None)
+            os.environ.pop("GOOGLE_TTS_API_KEY", None)
+            status_res = self.client.get("/api/tts/status")
+            self.assertEqual(status_res.status_code, 200)
+            self.assertFalse(status_res.json()["configured"])
+            self.assertEqual(status_res.json()["english_voice"], "en-GB-SoniaNeural")
+
+            unavail = self.client.post(
+                "/api/tts", json={"text": "Hello.", "lang": "en-GB", "speed": "normal"}
+            )
+            self.assertEqual(unavail.status_code, 503)
+
+        # With Azure credentials configured (mocking network), test all phrases + caching
+        MEMORY_AUDIO_CACHE.clear()
+        with patch.dict(
+            os.environ,
+            {"AZURE_SPEECH_KEY": "test-key", "AZURE_SPEECH_REGION": "uksouth"},
+        ), patch("app.services.tts._synthesize_azure", return_value=b"ID3-MP3-TEST") as mock_az:
+            phrases = [
+                ("Hello.", "en-GB", "en-GB-SoniaNeural"),
+                ("How are you?", "en-GB", "en-GB-SoniaNeural"),
+                ("Good morning.", "en-GB", "en-GB-SoniaNeural"),
+                ("Thank you.", "en-GB", "en-GB-SoniaNeural"),
+                ("I would like a cup of tea.", "en-GB", "en-GB-SoniaNeural"),
+                ("Where is the nearest railway station?", "en-GB", "en-GB-SoniaNeural"),
+                ("नमस्ते", "hi-IN", "hi-IN-SwaraNeural"),
+                ("Hola", "es-ES", "es-ES-ElviraNeural"),
+                ("Bonjour", "fr-FR", "fr-FR-DeniseNeural"),
+            ]
+            for text, lang, expected_voice in phrases:
+                res = self.client.post(
+                    "/api/tts", json={"text": text, "lang": lang, "speed": "normal"}
+                )
+                self.assertEqual(res.status_code, 200)
+                self.assertEqual(res.headers.get("content-type"), "audio/mpeg")
+                self.assertEqual(res.headers.get("x-tts-voice"), expected_voice)
+                self.assertEqual(res.content, b"ID3-MP3-TEST")
+
+            calls_after_first_pass = mock_az.call_count
+
+            # Replay same British phrase -> must hit cache without calling Azure again
+            replay = self.client.post(
+                "/api/tts",
+                json={
+                    "text": "I would like a cup of tea.",
+                    "lang": "en-GB",
+                    "speed": "normal",
+                },
+            )
+            self.assertEqual(replay.status_code, 200)
+            self.assertEqual(replay.headers.get("x-tts-cache"), "memory")
+            self.assertEqual(mock_az.call_count, calls_after_first_pass)
 
 
 if __name__ == "__main__":

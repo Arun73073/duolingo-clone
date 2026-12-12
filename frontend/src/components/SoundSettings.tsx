@@ -1,5 +1,7 @@
 "use client";
 
+import { useEffect, useState } from "react";
+import { getTtsStatus, TtsStatusResponse } from "@/lib/api";
 import { SpeechSpeed, playSfx } from "@/lib/audioManager";
 import { SpeakerButton } from "./SpeakerButton";
 
@@ -24,8 +26,49 @@ export function SoundSettings({
   onChangeAutoPronounce,
   onChangeSpeechSpeed,
 }: SoundSettingsProps) {
+  const [ttsStatus, setTtsStatus] = useState<TtsStatusResponse | null>(null);
+
+  useEffect(() => {
+    getTtsStatus()
+      .then(setTtsStatus)
+      .catch(() => {});
+  }, []);
+
   return (
     <div className="space-y-4">
+      {/* Active Voice Status Card */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-[var(--border-color)] bg-[var(--bg-subtle)] p-3.5">
+        <div>
+          <p className="text-xs font-black uppercase tracking-wider text-[var(--text-secondary)]">
+            British English Female Voice
+          </p>
+          <p className="mt-0.5 text-sm font-extrabold text-[var(--text-primary)]">
+            {ttsStatus
+              ? `${ttsStatus.provider_label} • ${ttsStatus.english_voice}`
+              : "Loading voice engine..."}
+          </p>
+          {ttsStatus && !ttsStatus.configured && (
+            <p className="mt-0.5 text-[11px] font-bold text-[var(--text-secondary)]">
+              Using browser en-GB fallback. Add{" "}
+              <code className="rounded bg-black/10 px-1">AZURE_SPEECH_KEY</code>{" "}
+              &{" "}
+              <code className="rounded bg-black/10 px-1">
+                AZURE_SPEECH_REGION
+              </code>{" "}
+              in <code className="rounded bg-black/10 px-1">backend/.env</code>{" "}
+              for neural studio audio.
+            </p>
+          )}
+        </div>
+        <SpeakerButton
+          text="I would like a cup of tea."
+          lang="en-GB"
+          spokenAudioEnabled={spokenAudio}
+          speechSpeed={speechSpeed}
+          label="Test en-GB"
+        />
+      </div>
+
       <label className="flex cursor-pointer items-center justify-between gap-4">
         <div>
           <p className="text-sm font-extrabold text-[var(--text-primary)]">
@@ -61,7 +104,7 @@ export function SoundSettings({
             Spoken Audio
           </p>
           <p className="text-xs font-bold text-[var(--text-secondary)]">
-            Enable text-to-speech pronunciation and speaker replay buttons
+            Enable spoken pronunciation and speaker replay buttons
           </p>
         </div>
         <input
@@ -101,7 +144,7 @@ export function SoundSettings({
               Speech Speed
             </p>
             <p className="text-xs font-bold text-[var(--text-secondary)]">
-              Choose normal pace or slower pronunciation for learners
+              Choose normal tutor pace or slower pronunciation for learners
             </p>
           </div>
 
@@ -124,8 +167,8 @@ export function SoundSettings({
               );
             })}
             <SpeakerButton
-              text="नमस्ते, आप कैसे हैं?"
-              lang="hi-IN"
+              text="Where is the nearest railway station?"
+              lang="en-GB"
               spokenAudioEnabled={spokenAudio}
               speechSpeed={speechSpeed}
               size="sm"

@@ -1,5 +1,6 @@
 # Python / Backend
 backend/venv/
+backend/tts_cache/
 venv/
 .venv/
 __pycache__/

@@ -604,7 +604,7 @@ function LessonPlayerContent() {
         courseLangCode,
         currentExercise.prompt
       )
-    : "en-US";
+    : "en-GB";
   const targetCourseSpeechLang = mapCourseCodeToSpeechLang(courseLangCode);
 
   return (
@@ -682,7 +682,7 @@ function LessonPlayerContent() {
               </h1>
               <SpeakerButton
                 text={currentExercise.prompt}
-                lang="en-US"
+                lang="en-GB"
                 spokenAudioEnabled={spokenAudio}
                 speechSpeed={speechSpeed}
                 size="sm"
@@ -755,9 +755,9 @@ function LessonPlayerContent() {
                           lang={
                             /[\u0900-\u097F]/.test(option)
                               ? "hi-IN"
-                              : questionSpeechLang === "en-US"
+                              : questionSpeechLang === "en-GB"
                               ? targetCourseSpeechLang
-                              : "en-US"
+                              : "en-GB"
                           }
                           spokenAudioEnabled={spokenAudio}
                           speechSpeed={speechSpeed}

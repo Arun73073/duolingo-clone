@@ -47,7 +47,7 @@ export function SpeakerButton({
       ? getStoredSoundSettings().spokenAudio
       : true;
 
-  function handleSpeak(e: React.MouseEvent) {
+  async function handleSpeak(e: React.MouseEvent) {
     e.stopPropagation();
     const currentlyAllowed =
       spokenAudioEnabled !== undefined
@@ -60,7 +60,7 @@ export function SpeakerButton({
       return;
     }
 
-    const res = speakText(text, {
+    const res = await speakText(text, {
       lang,
       speed: speechSpeed,
       spokenAudioEnabled: currentlyAllowed,

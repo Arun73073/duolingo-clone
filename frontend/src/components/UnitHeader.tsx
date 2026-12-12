@@ -17,7 +17,7 @@ function mapSpeechCode(code: string): string {
   if (code === "es") return "es-ES";
   if (code === "fr") return "fr-FR";
   if (code === "hi") return "hi-IN";
-  return "en-US";
+  return "en-GB";
 }
 
 export function UnitHeader({
