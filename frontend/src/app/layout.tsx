@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Nunito } from "next/font/google";
+import { ThemeProvider } from "@/components/ThemeProvider";
 import "./globals.css";
 
 const nunito = Nunito({
@@ -9,9 +10,23 @@ const nunito = Nunito({
 });
 
 export const metadata: Metadata = {
-  title: "Duolingo Clone — Learn Hindi",
-  description: "A playful full-stack language learning app inspired by Duolingo.",
+  title: "Duolingo Clone — Learn Languages",
+  description:
+    "A playful Duolingo-inspired full-stack language learning platform.",
 };
+
+// Runs synchronously before hydration to avoid a flash of the wrong theme
+const THEME_INIT_SCRIPT = `
+(function () {
+  try {
+    var saved = localStorage.getItem('duo_theme') || 'system';
+    var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+    var isDark = saved === 'dark' || (saved === 'system' && prefersDark);
+    document.documentElement.classList.toggle('dark', isDark);
+    document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
+  } catch (e) {}
+})();
+`;
 
 export default function RootLayout({
   children,
@@ -19,8 +34,17 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`${nunito.variable} h-full antialiased`}>
-      <body className="min-h-full bg-white text-[#3C3C3C]">{children}</body>
+    <html
+      lang="en"
+      className={`${nunito.variable} h-full antialiased`}
+      suppressHydrationWarning
+    >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
+      <body className="min-h-full bg-[var(--bg-page)] text-[var(--text-primary)]">
+        <ThemeProvider>{children}</ThemeProvider>
+      </body>
     </html>
   );
 }

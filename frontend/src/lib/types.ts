@@ -11,8 +11,12 @@ export interface UserStats {
   next_heart_in_seconds: number | null;
   active_course_id: number | null;
   sound_effects: boolean;
+  spoken_audio: boolean;
+  auto_pronounce: boolean;
+  speech_speed: "normal" | "slow";
   animations_enabled: boolean;
   daily_reminder: boolean;
+  claimed_chest_unit_ids: number[];
 }
 
 export interface Achievement {
@@ -182,6 +186,13 @@ export interface LeaderboardEntry {
   xp: number;
   current_streak: number;
   is_current_user: boolean;
+}
+
+export interface ClaimChestResponse {
+  gems_awarded: number;
+  total_gems: number;
+  claimed_chest_unit_ids: number[];
+  message: string;
 }
 
 export interface RefillHeartsResponse {

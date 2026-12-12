@@ -1,9 +1,11 @@
 "use client";
 
 import { useParams, useRouter } from "next/navigation";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { HeartsModal } from "@/components/HeartsModal";
 import { OwlMascot } from "@/components/OwlMascot";
+import { SpeakerButton } from "@/components/SpeakerButton";
+import { ThemeToggle } from "@/components/ThemeToggle";
 import {
   ApiError,
   checkSinglePair,
@@ -13,76 +15,36 @@ import {
   submitExerciseAnswer,
 } from "@/lib/api";
 import {
+  detectExerciseSpeechLang,
+  mapCourseCodeToSpeechLang,
+  playSfx,
+  saveSoundSettingsLocally,
+  SpeechSpeed,
+  speakText,
+  stopSpeech,
+} from "@/lib/audioManager";
+import {
   CompleteLessonResponse,
   ExercisePublic,
   LessonStartResponse,
   SubmitAnswerResponse,
 } from "@/lib/types";
 
-function playFeedbackTone(kind: "success" | "error" | "complete", enabled: boolean) {
-  if (!enabled || typeof window === "undefined") return;
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext })
-        .webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-
-    const now = ctx.currentTime;
-    if (kind === "success") {
-      osc.frequency.setValueAtTime(523.25, now); // C5
-      osc.frequency.setValueAtTime(659.25, now + 0.08); // E5
-      gain.gain.setValueAtTime(0.08, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
-      osc.start(now);
-      osc.stop(now + 0.25);
-    } else if (kind === "error") {
-      osc.type = "triangle";
-      osc.frequency.setValueAtTime(220, now);
-      osc.frequency.setValueAtTime(175, now + 0.1);
-      gain.gain.setValueAtTime(0.08, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
-      osc.start(now);
-      osc.stop(now + 0.25);
-    } else {
-      osc.frequency.setValueAtTime(523.25, now);
-      osc.frequency.setValueAtTime(659.25, now + 0.1);
-      osc.frequency.setValueAtTime(783.99, now + 0.2);
-      gain.gain.setValueAtTime(0.09, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
-      osc.start(now);
-      osc.stop(now + 0.45);
-    }
-  } catch {
-    // Ignore browser audio autoplay restrictions
-  }
-}
-
-function speakPlaceholder(text: string | null, langCode = "hi-IN") {
-  if (!text || typeof window === "undefined") return;
-  if ("speechSynthesis" in window) {
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = langCode;
-    utterance.rate = 0.9;
-    window.speechSynthesis.speak(utterance);
-  }
-}
-
 function LessonPlayerContent() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
   const lessonId = Number(params.id);
 
-  const [lessonData, setLessonData] = useState<LessonStartResponse | null>(null);
-  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [lessonData, setLessonData] = useState<LessonStartResponse | null>(
+    null
+  );
+  const [soundEffects, setSoundEffects] = useState(true);
+  const [spokenAudio, setSpokenAudio] = useState(true);
+  const [autoPronounce, setAutoPronounce] = useState(true);
+  const [speechSpeed, setSpeechSpeed] = useState<SpeechSpeed>("normal");
   const [animationsEnabled, setAnimationsEnabled] = useState(true);
-  const [speechLang, setSpeechLang] = useState("hi-IN");
+  const [courseLangCode, setCourseLangCode] = useState("hi");
+
   const [userGems, setUserGems] = useState(100);
   const [hearts, setHearts] = useState(5);
   const [maxHearts, setMaxHearts] = useState(5);
@@ -97,7 +59,9 @@ function LessonPlayerContent() {
   const [heartShake, setHeartShake] = useState(false);
   const [showHint, setShowHint] = useState(false);
   const [showExitConfirm, setShowExitConfirm] = useState(false);
-  const [speaking, setSpeaking] = useState(false);
+
+  // Prevent unnecessary auto-pronunciation repeats on component re-renders
+  const lastAutoSpokenExerciseIdRef = useRef<number | null>(null);
 
   // Per-exercise input state
   const [selectedChoice, setSelectedChoice] = useState<string>("");
@@ -113,27 +77,41 @@ function LessonPlayerContent() {
     right: string;
   } | null>(null);
 
-  // Completion summary
   const [completionSummary, setCompletionSummary] =
     useState<CompleteLessonResponse | null>(null);
+
+  function applyProfileAudioPrefs(profile: Awaited<ReturnType<typeof getUserProfile>>) {
+    setSoundEffects(profile.stats.sound_effects);
+    setSpokenAudio(profile.stats.spoken_audio);
+    setAutoPronounce(profile.stats.auto_pronounce);
+    setSpeechSpeed(profile.stats.speech_speed === "slow" ? "slow" : "normal");
+    setAnimationsEnabled(profile.stats.animations_enabled);
+    setUserGems(profile.stats.gems);
+    setHearts(profile.stats.hearts);
+    setMaxHearts(profile.stats.max_hearts);
+
+    saveSoundSettingsLocally({
+      soundEffects: profile.stats.sound_effects,
+      spokenAudio: profile.stats.spoken_audio,
+      autoPronounce: profile.stats.auto_pronounce,
+      speechSpeed: profile.stats.speech_speed === "slow" ? "slow" : "normal",
+    });
+
+    const activeCourse = profile.courses_progress.find(
+      (c) => c.id === profile.stats.active_course_id
+    );
+    if (activeCourse?.language_code) {
+      setCourseLangCode(activeCourse.language_code);
+    }
+  }
 
   async function initLesson() {
     setLoading(true);
     setLoadError(null);
+    lastAutoSpokenExerciseIdRef.current = null;
     try {
       const profile = await getUserProfile();
-      setSoundEnabled(profile.stats.sound_effects);
-      setAnimationsEnabled(profile.stats.animations_enabled);
-      const activeCourse = profile.courses_progress.find(
-        (c) => c.id === profile.stats.active_course_id
-      );
-      if (activeCourse?.language_code === "es") setSpeechLang("es-ES");
-      else if (activeCourse?.language_code === "fr") setSpeechLang("fr-FR");
-      else setSpeechLang("hi-IN");
-      setUserGems(profile.stats.gems);
-      setHearts(profile.stats.hearts);
-      setMaxHearts(profile.stats.max_hearts);
-
+      applyProfileAudioPrefs(profile);
       const started = await startLesson(lessonId);
       setLessonData(started);
       setHearts(started.hearts);
@@ -155,20 +133,11 @@ function LessonPlayerContent() {
   useEffect(() => {
     if (Number.isNaN(lessonId)) return;
     let active = true;
+    lastAutoSpokenExerciseIdRef.current = null;
     getUserProfile()
       .then((profile) => {
         if (!active) return null;
-        setSoundEnabled(profile.stats.sound_effects);
-        setAnimationsEnabled(profile.stats.animations_enabled);
-        const activeCourse = profile.courses_progress.find(
-          (c) => c.id === profile.stats.active_course_id
-        );
-        if (activeCourse?.language_code === "es") setSpeechLang("es-ES");
-        else if (activeCourse?.language_code === "fr") setSpeechLang("fr-FR");
-        else setSpeechLang("hi-IN");
-        setUserGems(profile.stats.gems);
-        setHearts(profile.stats.hearts);
-        setMaxHearts(profile.stats.max_hearts);
+        applyProfileAudioPrefs(profile);
         return startLesson(lessonId);
       })
       .then((started) => {
@@ -191,15 +160,64 @@ function LessonPlayerContent() {
       .finally(() => {
         if (active) setLoading(false);
       });
+
     return () => {
       active = false;
+      stopSpeech();
     };
   }, [lessonId]);
 
   const exercises: ExercisePublic[] = lessonData?.exercises ?? [];
   const currentExercise = exercises[currentIndex] ?? null;
 
+  // Automatic question pronunciation once per newly displayed exercise
+  useEffect(() => {
+    if (!currentExercise || completionSummary) return;
+    if (lastAutoSpokenExerciseIdRef.current === currentExercise.id) return;
+
+    stopSpeech();
+    lastAutoSpokenExerciseIdRef.current = currentExercise.id;
+
+    if (!spokenAudio || !autoPronounce) return;
+
+    // For match_pairs, avoid reading the whole instruction aloud automatically;
+    // for other types, speak the main question sentence/word cleanly.
+    if (currentExercise.exercise_type === "match_pairs") return;
+
+    const textToSpeak = (
+      currentExercise.question_text || currentExercise.prompt
+    ).replace(/___/g, "blank");
+
+    if (!textToSpeak.trim()) return;
+
+    const lang = detectExerciseSpeechLang(
+      textToSpeak,
+      courseLangCode,
+      currentExercise.prompt
+    );
+
+    const timer = setTimeout(() => {
+      speakText(textToSpeak, {
+        lang,
+        speed: speechSpeed,
+        spokenAudioEnabled: spokenAudio,
+      });
+    }, 180);
+
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [
+    currentExercise,
+    completionSummary,
+    spokenAudio,
+    autoPronounce,
+    speechSpeed,
+    courseLangCode,
+  ]);
+
   function resetExerciseInputs() {
+    stopSpeech();
     setSelectedChoice("");
     setSelectedWordIndices([]);
     setTypedAnswer("");
@@ -270,9 +288,9 @@ function LessonPlayerContent() {
       setHearts(res.hearts_remaining);
 
       if (res.is_correct) {
-        playFeedbackTone("success", soundEnabled);
+        playSfx("correct", soundEffects);
       } else {
-        playFeedbackTone("error", soundEnabled);
+        playSfx("incorrect", soundEffects);
       }
 
       if (res.out_of_hearts) {
@@ -303,7 +321,7 @@ function LessonPlayerContent() {
       );
 
       if (res.is_match) {
-        playFeedbackTone("success", soundEnabled);
+        playSfx("correct", soundEffects);
         const nextMatched = { ...matchedPairs, [left]: right };
         setMatchedPairs(nextMatched);
         setSelectedLeft(null);
@@ -314,7 +332,6 @@ function LessonPlayerContent() {
           right: string[];
         };
         if (Object.keys(nextMatched).length === pairData.left.length) {
-          // Finalize the match_pairs exercise on the backend
           const finalRes = await submitExerciseAnswer(
             lessonData.attempt_id,
             currentExercise.id,
@@ -323,7 +340,7 @@ function LessonPlayerContent() {
           setFeedback(finalRes);
         }
       } else {
-        playFeedbackTone("error", soundEnabled);
+        playSfx("incorrect", soundEffects);
         setWrongPairFlash({ left, right });
         setHeartShake(true);
         setHearts(res.hearts_remaining);
@@ -349,6 +366,14 @@ function LessonPlayerContent() {
 
   function onTapLeftPair(item: string) {
     if (matchedPairs[item] || wrongPairFlash) return;
+    // Speak the target-language left item gently when tapped
+    if (spokenAudio) {
+      speakText(item, {
+        lang: mapCourseCodeToSpeechLang(courseLangCode),
+        speed: speechSpeed,
+        spokenAudioEnabled: spokenAudio,
+      });
+    }
     setSelectedLeft(item);
     if (selectedRight) {
       handlePairAttempt(item, selectedRight);
@@ -366,6 +391,7 @@ function LessonPlayerContent() {
 
   async function handleContinue() {
     if (!lessonData) return;
+    stopSpeech();
     if (hearts <= 0) {
       setOutOfHeartsModal(true);
       return;
@@ -377,11 +403,14 @@ function LessonPlayerContent() {
       return;
     }
 
-    // Complete the lesson securely on the backend
     setSubmitting(true);
     try {
       const summary = await completeLesson(lessonData.attempt_id);
-      playFeedbackTone("complete", soundEnabled);
+      if (summary.newly_unlocked_achievements.length > 0) {
+        playSfx("achievement", soundEffects);
+      } else {
+        playSfx("complete", soundEffects);
+      }
       setCompletionSummary(summary);
     } catch (err) {
       setLoadError(
@@ -395,7 +424,12 @@ function LessonPlayerContent() {
   // Keyboard shortcuts: 1-4 for multiple choice, Enter to check or continue
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if (!currentExercise || completionSummary || outOfHeartsModal || showExitConfirm) {
+      if (
+        !currentExercise ||
+        completionSummary ||
+        outOfHeartsModal ||
+        showExitConfirm
+      ) {
         return;
       }
       if (
@@ -422,27 +456,25 @@ function LessonPlayerContent() {
     return () => window.removeEventListener("keydown", onKeyDown);
   });
 
-  // Loading state
   if (loading) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center bg-white p-6">
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[var(--bg-page)] p-6">
         <OwlMascot mood="thinking" size={88} className="animate-bounce" />
-        <p className="mt-4 text-lg font-extrabold text-[#777777]">
-          Preparing your Hindi lesson...
+        <p className="mt-4 text-lg font-extrabold text-[var(--text-secondary)]">
+          Preparing your lesson...
         </p>
       </div>
     );
   }
 
-  // Error or Locked state (when not simply out-of-hearts)
   if (loadError && !lessonData) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center bg-white p-6 text-center">
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[var(--bg-page)] p-6 text-center">
         <OwlMascot mood="sad" size={88} />
-        <h1 className="mt-4 text-2xl font-black text-[#3C3C3C]">
+        <h1 className="mt-4 text-2xl font-black text-[var(--text-primary)]">
           Cannot open lesson
         </h1>
-        <p className="mt-2 max-w-md text-sm font-bold text-[#777777]">
+        <p className="mt-2 max-w-md text-sm font-bold text-[var(--text-secondary)]">
           {loadError}
         </p>
         <button
@@ -456,71 +488,69 @@ function LessonPlayerContent() {
     );
   }
 
-  // Completion Celebration Screen
   if (completionSummary) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center bg-white px-4 py-10">
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[var(--bg-page)] px-4 py-10">
         <div className="animate-pop-in w-full max-w-lg text-center">
           <div className="mb-2 text-4xl">🎉 ✨ 🦉</div>
           <OwlMascot mood="cheering" size={110} className="mx-auto" />
           <h1 className="mt-4 text-3xl font-black text-[#FFC800]">
             Lesson complete!
           </h1>
-          <p className="mt-1 text-base font-bold text-[#777777]">
+          <p className="mt-1 text-base font-bold text-[var(--text-secondary)]">
             {lessonData?.skill_title} — {lessonData?.lesson_title}
           </p>
 
-          {/* Summary Stat Cards */}
           <div className="mt-6 grid grid-cols-3 gap-3">
-            <div className="rounded-2xl border-2 border-[#FFC800] bg-[#FFF8DC] p-4">
+            <div className="rounded-2xl border-2 border-[#FFC800] bg-[#FFC800]/15 p-4">
               <p className="text-xs font-extrabold uppercase text-[#CC8B00]">
                 Total XP
               </p>
-              <p className="mt-1 text-2xl font-black text-[#CC8B00]">
+              <p className="mt-1 text-2xl font-black text-[#FFC800]">
                 +{completionSummary.xp_earned}
               </p>
               {completionSummary.accuracy_bonus_xp > 0 && (
                 <p className="mt-0.5 text-[11px] font-extrabold text-[#58CC02]">
-                  Includes +{completionSummary.accuracy_bonus_xp} Perfect!
+                  +{completionSummary.accuracy_bonus_xp} Perfect!
                 </p>
               )}
             </div>
 
-            <div className="rounded-2xl border-2 border-[#58CC02] bg-[#D7FFB8] p-4">
-              <p className="text-xs font-extrabold uppercase text-[#46A302]">
+            <div className="rounded-2xl border-2 border-[#58CC02] bg-[#58CC02]/15 p-4">
+              <p className="text-xs font-extrabold uppercase text-[#58CC02]">
                 Accuracy
               </p>
-              <p className="mt-1 text-2xl font-black text-[#46A302]">
+              <p className="mt-1 text-2xl font-black text-[#58CC02]">
                 {completionSummary.accuracy}%
               </p>
-              <p className="mt-0.5 text-[11px] font-bold text-[#46A302]">
+              <p className="mt-0.5 text-[11px] font-bold text-[#58CC02]">
                 {completionSummary.mistakes_count === 0
                   ? "Flawless!"
                   : `${completionSummary.mistakes_count} mistake(s)`}
               </p>
             </div>
 
-            <div className="rounded-2xl border-2 border-[#FF9600] bg-[#FFF0DB] p-4">
-              <p className="text-xs font-extrabold uppercase text-[#CC7A00]">
+            <div className="rounded-2xl border-2 border-[#FF9600] bg-[#FF9600]/15 p-4">
+              <p className="text-xs font-extrabold uppercase text-[#FF9600]">
                 Streak
               </p>
               <p className="mt-1 text-2xl font-black text-[#FF9600]">
                 🔥 {completionSummary.current_streak}
               </p>
-              <p className="mt-0.5 text-[11px] font-bold text-[#CC7A00]">
+              <p className="mt-0.5 text-[11px] font-bold text-[#FF9600]">
                 +{completionSummary.gems_earned} Gems 💎
               </p>
             </div>
           </div>
 
           {completionSummary.unit_completed && (
-            <div className="mt-4 rounded-2xl border-2 border-[#FFC800] bg-[#FFF8DC] p-4 text-sm font-black text-[#CC8B00]">
+            <div className="mt-4 rounded-2xl border-2 border-[#FFC800] bg-[#FFC800]/15 p-4 text-sm font-black text-[#FFC800]">
               🏆 Unit Completed! Every skill in this unit is now mastered!
             </div>
           )}
 
           {completionSummary.unlocked_next_skill_title && (
-            <div className="mt-4 rounded-2xl border-2 border-[#84D8FF] bg-[#DDF4FF] p-4 text-sm font-extrabold text-[#1899D6]">
+            <div className="mt-4 rounded-2xl border-2 border-[#1CB0F6] bg-[var(--nav-active-bg)] p-4 text-sm font-extrabold text-[var(--nav-active-text)]">
               🔓 New Skill Unlocked: {completionSummary.unlocked_next_skill_title}!
             </div>
           )}
@@ -530,14 +560,14 @@ function LessonPlayerContent() {
               {completionSummary.newly_unlocked_achievements.map((ach) => (
                 <div
                   key={ach.id}
-                  className="flex items-center gap-3 rounded-2xl border-2 border-[#CE82FF] bg-[#F7EBFF] px-4 py-3 text-left"
+                  className="flex items-center gap-3 rounded-2xl border-2 border-[#CE82FF] bg-[#CE82FF]/15 px-4 py-3 text-left"
                 >
                   <span className="text-2xl">{ach.icon}</span>
                   <div>
-                    <p className="text-xs font-black uppercase text-[#9344CC]">
+                    <p className="text-xs font-black uppercase text-[#CE82FF]">
                       Achievement Unlocked!
                     </p>
-                    <p className="text-sm font-extrabold text-[#3C3C3C]">
+                    <p className="text-sm font-extrabold text-[var(--text-primary)]">
                       {ach.title} — {ach.description}
                     </p>
                   </div>
@@ -565,21 +595,33 @@ function LessonPlayerContent() {
         )
       : 0;
 
+  const questionSpeechText = currentExercise?.question_text
+    ? currentExercise.question_text.replace(/___/g, "blank")
+    : "";
+  const questionSpeechLang = currentExercise
+    ? detectExerciseSpeechLang(
+        questionSpeechText || currentExercise.prompt,
+        courseLangCode,
+        currentExercise.prompt
+      )
+    : "en-US";
+  const targetCourseSpeechLang = mapCourseCodeToSpeechLang(courseLangCode);
+
   return (
-    <div className="flex min-h-screen flex-col bg-white">
-      {/* Top Progress & Hearts Bar */}
-      <header className="mx-auto flex w-full max-w-4xl items-center gap-4 px-4 pb-2 pt-6 sm:px-6">
+    <div className="flex min-h-screen flex-col bg-[var(--bg-page)] text-[var(--text-primary)]">
+      {/* Top Progress, Quick Audio/Theme & Hearts Bar */}
+      <header className="mx-auto flex w-full max-w-4xl items-center gap-3 px-4 pb-2 pt-5 sm:gap-4 sm:px-6">
         <button
           type="button"
           onClick={() => setShowExitConfirm(true)}
           aria-label="Exit lesson"
-          className="rounded-xl p-2 text-2xl font-extrabold text-[#AFAFAF] transition hover:bg-[#F7F7F7] hover:text-[#777777]"
+          className="rounded-xl p-2 text-2xl font-extrabold text-[var(--text-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-secondary)]"
         >
           ✕
         </button>
 
-        {/* Duolingo Progress Bar */}
-        <div className="relative h-4 flex-1 overflow-hidden rounded-full bg-[#E5E5E5]">
+        {/* Duolingo Glossy Progress Bar */}
+        <div className="relative h-4 flex-1 overflow-hidden rounded-full bg-[var(--border-color)]">
           <div
             className="h-full rounded-full bg-[#58CC02] transition-all duration-500"
             style={{ width: `${progressPercent}%` }}
@@ -588,10 +630,34 @@ function LessonPlayerContent() {
           </div>
         </div>
 
+        {/* Quick Spoken Audio Toggle */}
+        <button
+          type="button"
+          onClick={() => {
+            const next = !spokenAudio;
+            setSpokenAudio(next);
+            if (!next) stopSpeech();
+            saveSoundSettingsLocally({
+              soundEffects,
+              spokenAudio: next,
+              autoPronounce,
+              speechSpeed,
+            });
+          }}
+          title={spokenAudio ? "Mute spoken audio" : "Enable spoken audio"}
+          className="rounded-xl border-2 border-[var(--border-color)] bg-[var(--bg-card)] px-2.5 py-1 text-sm font-extrabold transition hover:bg-[var(--bg-subtle)]"
+        >
+          {spokenAudio ? "🔊" : "🔇"}
+        </button>
+
+        <ThemeToggle variant="pill" />
+
         {/* Hearts Counter */}
         <div
           className={`flex items-center gap-1.5 rounded-xl px-2 py-1 text-base font-black text-[#FF4B4B] ${
-            heartShake && animationsEnabled ? "animate-shake bg-[#FFDFE0]" : ""
+            heartShake && animationsEnabled
+              ? "animate-shake bg-[#FF4B4B]/15"
+              : ""
           }`}
         >
           <span className="text-xl">❤️</span>
@@ -606,15 +672,24 @@ function LessonPlayerContent() {
             key={currentExercise.id}
             className={animationsEnabled ? "animate-pop-in" : ""}
           >
-            <p className="text-xs font-black uppercase tracking-widest text-[#AFAFAF]">
+            <p className="text-xs font-black uppercase tracking-widest text-[var(--text-muted)]">
               Question {currentIndex + 1} of {exercises.length} •{" "}
               {currentExercise.exercise_type.replace("_", " ")}
             </p>
-            <h1 className="mt-1 text-2xl font-black text-[#3C3C3C] sm:text-3xl">
-              {currentExercise.prompt}
-            </h1>
+            <div className="mt-1 flex items-center gap-3">
+              <h1 className="text-2xl font-black text-[var(--text-primary)] sm:text-3xl">
+                {currentExercise.prompt}
+              </h1>
+              <SpeakerButton
+                text={currentExercise.prompt}
+                lang="en-US"
+                spokenAudioEnabled={spokenAudio}
+                speechSpeed={speechSpeed}
+                size="sm"
+              />
+            </div>
 
-            {/* Question Prompt Card with Owl & Audio Placeholder */}
+            {/* Question Speech Bubble with Owl & Speaker Button */}
             {currentExercise.question_text &&
               currentExercise.exercise_type !== "fill_blank" && (
                 <div className="mt-5 flex items-center gap-4">
@@ -629,25 +704,14 @@ function LessonPlayerContent() {
                     size={72}
                     className="shrink-0"
                   />
-                  <div className="flex flex-1 items-center gap-3 rounded-2xl border-2 border-[#E5E5E5] bg-white px-4 py-3.5 shadow-sm">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSpeaking(true);
-                        speakPlaceholder(
-                          currentExercise.question_text,
-                          speechLang
-                        );
-                        setTimeout(() => setSpeaking(false), 900);
-                      }}
-                      title="Play pronunciation (browser audio)"
-                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border-2 border-[#84D8FF] bg-[#DDF4FF] text-lg text-[#1CB0F6] transition ${
-                        speaking ? "scale-110" : "hover:scale-105"
-                      }`}
-                    >
-                      🔊
-                    </button>
-                    <p className="text-lg font-extrabold text-[#3C3C3C]">
+                  <div className="flex flex-1 items-center gap-3 rounded-2xl border-2 border-[var(--border-color)] bg-[var(--bg-card)] px-4 py-3.5 shadow-sm">
+                    <SpeakerButton
+                      text={questionSpeechText}
+                      lang={questionSpeechLang}
+                      spokenAudioEnabled={spokenAudio}
+                      speechSpeed={speechSpeed}
+                    />
+                    <p className="text-lg font-extrabold text-[var(--text-primary)]">
                       {currentExercise.question_text}
                     </p>
                   </div>
@@ -657,208 +721,263 @@ function LessonPlayerContent() {
             {/* 1. MULTIPLE CHOICE */}
             {currentExercise.exercise_type === "multiple_choice" && (
               <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                {((currentExercise.options as string[]) || []).map((option, idx) => {
-                  const active = selectedChoice === option;
-                  return (
-                    <button
-                      key={option}
-                      type="button"
-                      disabled={!!feedback}
-                      onClick={() => setSelectedChoice(option)}
-                      className={`flex items-center gap-3 rounded-2xl border-2 border-b-4 px-4 py-4 text-left text-base font-extrabold transition active:translate-y-[2px] active:border-b-2 ${
-                        active
-                          ? "border-[#1CB0F6] bg-[#DDF4FF] text-[#1899D6]"
-                          : "border-[#E5E5E5] bg-white text-[#3C3C3C] hover:bg-[#F7F7F7]"
-                      }`}
-                    >
-                      <span
-                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border-2 text-xs font-black ${
+                {((currentExercise.options as string[]) || []).map(
+                  (option, idx) => {
+                    const active = selectedChoice === option;
+                    return (
+                      <div
+                        key={option}
+                        className={`flex items-center justify-between gap-2 rounded-2xl border-2 border-b-4 px-4 py-3.5 transition ${
                           active
-                            ? "border-[#1CB0F6] bg-white text-[#1CB0F6]"
-                            : "border-[#E5E5E5] text-[#AFAFAF]"
+                            ? "border-[#1CB0F6] bg-[var(--nav-active-bg)] text-[var(--nav-active-text)]"
+                            : "border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
                         }`}
                       >
-                        {idx + 1}
-                      </span>
-                      <span>{option}</span>
-                    </button>
-                  );
-                })}
+                        <button
+                          type="button"
+                          disabled={!!feedback}
+                          onClick={() => setSelectedChoice(option)}
+                          className="flex flex-1 items-center gap-3 text-left text-base font-extrabold"
+                        >
+                          <span
+                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border-2 text-xs font-black ${
+                              active
+                                ? "border-[#1CB0F6] bg-[var(--bg-card)] text-[#1CB0F6]"
+                                : "border-[var(--border-color)] text-[var(--text-muted)]"
+                            }`}
+                          >
+                            {idx + 1}
+                          </span>
+                          <span>{option}</span>
+                        </button>
+                        <SpeakerButton
+                          text={option}
+                          lang={
+                            /[\u0900-\u097F]/.test(option)
+                              ? "hi-IN"
+                              : questionSpeechLang === "en-US"
+                              ? targetCourseSpeechLang
+                              : "en-US"
+                          }
+                          spokenAudioEnabled={spokenAudio}
+                          speechSpeed={speechSpeed}
+                          size="sm"
+                        />
+                      </div>
+                    );
+                  }
+                )}
               </div>
             )}
 
             {/* 2. TRANSLATE USING WORD BANK */}
-            {currentExercise.exercise_type === "word_bank" && (() => {
-              const bank = (currentExercise.options as string[]) || [];
-              return (
-                <div className="mt-6">
-                  {/* Answer Sentence Tray */}
-                  <div className="min-h-[84px] rounded-2xl border-2 border-[#E5E5E5] bg-[#F7F7F7] p-4">
-                    {selectedWordIndices.length === 0 ? (
-                      <p className="pt-2 text-sm font-bold text-[#AFAFAF]">
-                        Tap words below to build your translation...
-                      </p>
-                    ) : (
-                      <div className="flex flex-wrap gap-2">
-                        {selectedWordIndices.map((bankIdx) => (
-                          <button
-                            key={`chosen-${bankIdx}`}
-                            type="button"
-                            disabled={!!feedback}
-                            onClick={() =>
-                              setSelectedWordIndices((prev) =>
-                                prev.filter((i) => i !== bankIdx)
-                              )
-                            }
-                            className="rounded-xl border-2 border-[#1CB0F6] border-b-4 bg-white px-4 py-2 text-base font-extrabold text-[#1899D6] transition active:translate-y-[1px]"
-                          >
-                            {bank[bankIdx]}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+            {currentExercise.exercise_type === "word_bank" &&
+              (() => {
+                const bank = (currentExercise.options as string[]) || [];
+                const builtSentence = selectedWordIndices
+                  .map((i) => bank[i])
+                  .join(" ");
+                return (
+                  <div className="mt-6">
+                    <div className="flex min-h-[84px] items-center justify-between gap-3 rounded-2xl border-2 border-[var(--border-color)] bg-[var(--bg-subtle)] p-4">
+                      {selectedWordIndices.length === 0 ? (
+                        <p className="text-sm font-bold text-[var(--text-muted)]">
+                          Tap words below to build your translation...
+                        </p>
+                      ) : (
+                        <div className="flex flex-wrap gap-2">
+                          {selectedWordIndices.map((bankIdx) => (
+                            <button
+                              key={`chosen-${bankIdx}`}
+                              type="button"
+                              disabled={!!feedback}
+                              onClick={() =>
+                                setSelectedWordIndices((prev) =>
+                                  prev.filter((i) => i !== bankIdx)
+                                )
+                              }
+                              className="rounded-xl border-2 border-[#1CB0F6] border-b-4 bg-[var(--bg-card)] px-4 py-2 text-base font-extrabold text-[var(--nav-active-text)] transition active:translate-y-[1px]"
+                            >
+                              {bank[bankIdx]}
+                            </button>
+                          ))}
+                        </div>
+                      )}
 
-                  {/* Available Word Tiles */}
-                  <div className="mt-6 flex flex-wrap justify-center gap-2.5">
-                    {bank.map((word, idx) => {
-                      const isUsed = selectedWordIndices.includes(idx);
-                      return (
-                        <button
-                          key={`bank-${idx}-${word}`}
-                          type="button"
-                          disabled={isUsed || !!feedback}
-                          onClick={() =>
-                            setSelectedWordIndices((prev) => [...prev, idx])
-                          }
-                          className={`rounded-xl border-2 border-b-4 px-4 py-2.5 text-base font-extrabold transition ${
-                            isUsed
-                              ? "border-[#E5E5E5] bg-[#E5E5E5] text-transparent select-none"
-                              : "border-[#E5E5E5] bg-white text-[#3C3C3C] hover:bg-[#F7F7F7] active:translate-y-[2px] active:border-b-2"
-                          }`}
-                        >
-                          {word}
-                        </button>
-                      );
-                    })}
+                      {builtSentence && (
+                        <SpeakerButton
+                          text={builtSentence}
+                          lang={targetCourseSpeechLang}
+                          spokenAudioEnabled={spokenAudio}
+                          speechSpeed={speechSpeed}
+                          size="sm"
+                        />
+                      )}
+                    </div>
+
+                    <div className="mt-6 flex flex-wrap justify-center gap-2.5">
+                      {bank.map((word, idx) => {
+                        const isUsed = selectedWordIndices.includes(idx);
+                        return (
+                          <button
+                            key={`bank-${idx}-${word}`}
+                            type="button"
+                            disabled={isUsed || !!feedback}
+                            onClick={() => {
+                              setSelectedWordIndices((prev) => [...prev, idx]);
+                              if (spokenAudio) {
+                                speakText(word, {
+                                  lang: /[\u0900-\u097F]/.test(word)
+                                    ? "hi-IN"
+                                    : targetCourseSpeechLang,
+                                  speed: speechSpeed,
+                                  spokenAudioEnabled: spokenAudio,
+                                });
+                              }
+                            }}
+                            className={`rounded-xl border-2 border-b-4 px-4 py-2.5 text-base font-extrabold transition ${
+                              isUsed
+                                ? "border-[var(--border-color)] bg-[var(--border-color)] text-transparent select-none"
+                                : "border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] active:translate-y-[2px] active:border-b-2"
+                            }`}
+                          >
+                            {word}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              );
-            })()}
+                );
+              })()}
 
             {/* 3. MATCH PAIRS */}
-            {currentExercise.exercise_type === "match_pairs" && (() => {
-              const pairData = currentExercise.options as {
-                left: string[];
-                right: string[];
-              };
-              const usedRights = new Set(Object.values(matchedPairs));
+            {currentExercise.exercise_type === "match_pairs" &&
+              (() => {
+                const pairData = currentExercise.options as {
+                  left: string[];
+                  right: string[];
+                };
+                const usedRights = new Set(Object.values(matchedPairs));
 
-              return (
-                <div className="mt-6 grid grid-cols-2 gap-4">
-                  {/* Left Column (Hindi) */}
-                  <div className="space-y-3">
-                    {pairData.left.map((item) => {
-                      const isMatched = !!matchedPairs[item];
-                      const isSelected = selectedLeft === item;
-                      const isWrong = wrongPairFlash?.left === item;
+                return (
+                  <div className="mt-6 grid grid-cols-2 gap-4">
+                    <div className="space-y-3">
+                      {pairData.left.map((item) => {
+                        const isMatched = !!matchedPairs[item];
+                        const isSelected = selectedLeft === item;
+                        const isWrong = wrongPairFlash?.left === item;
 
-                      return (
-                        <button
-                          key={item}
-                          type="button"
-                          disabled={isMatched || submitting || !!feedback}
-                          onClick={() => onTapLeftPair(item)}
-                          className={`w-full rounded-2xl border-2 border-b-4 px-4 py-3.5 text-center text-base font-extrabold transition ${
-                            isWrong
-                              ? "animate-shake border-[#FF4B4B] bg-[#FFDFE0] text-[#EA2B2B]"
-                              : isMatched
-                              ? "border-[#A5ED6E] bg-[#D7FFB8] text-[#46A302] opacity-75"
-                              : isSelected
-                              ? "border-[#1CB0F6] bg-[#DDF4FF] text-[#1899D6]"
-                              : "border-[#E5E5E5] bg-white text-[#3C3C3C] hover:bg-[#F7F7F7]"
-                          }`}
-                        >
-                          {item}
-                        </button>
-                      );
-                    })}
+                        return (
+                          <button
+                            key={item}
+                            type="button"
+                            disabled={isMatched || submitting || !!feedback}
+                            onClick={() => onTapLeftPair(item)}
+                            className={`w-full rounded-2xl border-2 border-b-4 px-4 py-3.5 text-center text-base font-extrabold transition ${
+                              isWrong
+                                ? "animate-shake border-[#FF4B4B] bg-[#FFDFE0] text-[#EA2B2B]"
+                                : isMatched
+                                ? "border-[#58CC02] bg-[#58CC02]/20 text-[#58CC02] opacity-75"
+                                : isSelected
+                                ? "border-[#1CB0F6] bg-[var(--nav-active-bg)] text-[var(--nav-active-text)]"
+                                : "border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
+                            }`}
+                          >
+                            {item}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="space-y-3">
+                      {pairData.right.map((item) => {
+                        const isMatched = usedRights.has(item);
+                        const isSelected = selectedRight === item;
+                        const isWrong = wrongPairFlash?.right === item;
+
+                        return (
+                          <button
+                            key={item}
+                            type="button"
+                            disabled={isMatched || submitting || !!feedback}
+                            onClick={() => onTapRightPair(item)}
+                            className={`w-full rounded-2xl border-2 border-b-4 px-4 py-3.5 text-center text-base font-extrabold transition ${
+                              isWrong
+                                ? "animate-shake border-[#FF4B4B] bg-[#FFDFE0] text-[#EA2B2B]"
+                                : isMatched
+                                ? "border-[#58CC02] bg-[#58CC02]/20 text-[#58CC02] opacity-75"
+                                : isSelected
+                                ? "border-[#1CB0F6] bg-[var(--nav-active-bg)] text-[var(--nav-active-text)]"
+                                : "border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
+                            }`}
+                          >
+                            {item}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-
-                  {/* Right Column (English) */}
-                  <div className="space-y-3">
-                    {pairData.right.map((item) => {
-                      const isMatched = usedRights.has(item);
-                      const isSelected = selectedRight === item;
-                      const isWrong = wrongPairFlash?.right === item;
-
-                      return (
-                        <button
-                          key={item}
-                          type="button"
-                          disabled={isMatched || submitting || !!feedback}
-                          onClick={() => onTapRightPair(item)}
-                          className={`w-full rounded-2xl border-2 border-b-4 px-4 py-3.5 text-center text-base font-extrabold transition ${
-                            isWrong
-                              ? "animate-shake border-[#FF4B4B] bg-[#FFDFE0] text-[#EA2B2B]"
-                              : isMatched
-                              ? "border-[#A5ED6E] bg-[#D7FFB8] text-[#46A302] opacity-75"
-                              : isSelected
-                              ? "border-[#1CB0F6] bg-[#DDF4FF] text-[#1899D6]"
-                              : "border-[#E5E5E5] bg-white text-[#3C3C3C] hover:bg-[#F7F7F7]"
-                          }`}
-                        >
-                          {item}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })()}
+                );
+              })()}
 
             {/* 4. FILL IN THE BLANK */}
-            {currentExercise.exercise_type === "fill_blank" && (() => {
-              const parts = (currentExercise.question_text || "___").split("___");
-              return (
-                <div className="mt-6">
-                  <div className="rounded-2xl border-2 border-[#E5E5E5] bg-[#F7F7F7] p-6 text-center text-xl font-extrabold text-[#3C3C3C]">
-                    <span>{parts[0]}</span>
-                    <span
-                      className={`mx-1.5 inline-block min-w-[96px] rounded-xl border-2 px-3 py-1 ${
-                        selectedChoice
-                          ? "border-[#1CB0F6] bg-[#DDF4FF] text-[#1899D6]"
-                          : "border-dashed border-[#AFAFAF] bg-white text-[#AFAFAF]"
-                      }`}
-                    >
-                      {selectedChoice || "______"}
-                    </span>
-                    <span>{parts[1] || ""}</span>
-                  </div>
-
-                  <div className="mt-6 grid grid-cols-2 gap-3">
-                    {((currentExercise.options as string[]) || []).map((opt) => {
-                      const active = selectedChoice === opt;
-                      return (
-                        <button
-                          key={opt}
-                          type="button"
-                          disabled={!!feedback}
-                          onClick={() => setSelectedChoice(opt)}
-                          className={`rounded-2xl border-2 border-b-4 px-4 py-3.5 text-center text-base font-extrabold transition active:translate-y-[2px] active:border-b-2 ${
-                            active
-                              ? "border-[#1CB0F6] bg-[#DDF4FF] text-[#1899D6]"
-                              : "border-[#E5E5E5] bg-white text-[#3C3C3C] hover:bg-[#F7F7F7]"
+            {currentExercise.exercise_type === "fill_blank" &&
+              (() => {
+                const parts = (currentExercise.question_text || "___").split(
+                  "___"
+                );
+                const fullSentence = `${parts[0]}${selectedChoice || "blank"}${
+                  parts[1] || ""
+                }`;
+                return (
+                  <div className="mt-6">
+                    <div className="flex items-center justify-between gap-3 rounded-2xl border-2 border-[var(--border-color)] bg-[var(--bg-subtle)] p-6">
+                      <SpeakerButton
+                        text={fullSentence}
+                        lang={targetCourseSpeechLang}
+                        spokenAudioEnabled={spokenAudio}
+                        speechSpeed={speechSpeed}
+                      />
+                      <div className="flex-1 text-center text-xl font-extrabold text-[var(--text-primary)]">
+                        <span>{parts[0]}</span>
+                        <span
+                          className={`mx-1.5 inline-block min-w-[96px] rounded-xl border-2 px-3 py-1 ${
+                            selectedChoice
+                              ? "border-[#1CB0F6] bg-[var(--nav-active-bg)] text-[var(--nav-active-text)]"
+                              : "border-dashed border-[var(--text-muted)] bg-[var(--bg-card)] text-[var(--text-muted)]"
                           }`}
                         >
-                          {opt}
-                        </button>
-                      );
-                    })}
+                          {selectedChoice || "______"}
+                        </span>
+                        <span>{parts[1] || ""}</span>
+                      </div>
+                    </div>
+
+                    <div className="mt-6 grid grid-cols-2 gap-3">
+                      {((currentExercise.options as string[]) || []).map(
+                        (opt) => {
+                          const active = selectedChoice === opt;
+                          return (
+                            <button
+                              key={opt}
+                              type="button"
+                              disabled={!!feedback}
+                              onClick={() => setSelectedChoice(opt)}
+                              className={`rounded-2xl border-2 border-b-4 px-4 py-3.5 text-center text-base font-extrabold transition active:translate-y-[2px] active:border-b-2 ${
+                                active
+                                  ? "border-[#1CB0F6] bg-[var(--nav-active-bg)] text-[var(--nav-active-text)]"
+                                  : "border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
+                              }`}
+                            >
+                              {opt}
+                            </button>
+                          );
+                        }
+                      )}
+                    </div>
                   </div>
-                </div>
-              );
-            })()}
+                );
+              })()}
 
             {/* 5. TYPE THE ANSWER */}
             {currentExercise.exercise_type === "type_answer" && (
@@ -869,13 +988,18 @@ function LessonPlayerContent() {
                   value={typedAnswer}
                   onChange={(e) => setTypedAnswer(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey && !feedback && hasReadyAnswer()) {
+                    if (
+                      e.key === "Enter" &&
+                      !e.shiftKey &&
+                      !feedback &&
+                      hasReadyAnswer()
+                    ) {
                       e.preventDefault();
                       handleCheckAnswer();
                     }
                   }}
                   placeholder="Type your answer here..."
-                  className="w-full rounded-2xl border-2 border-[#E5E5E5] bg-[#F7F7F7] p-4 text-lg font-bold text-[#3C3C3C] outline-none transition focus:border-[#1CB0F6] focus:bg-white"
+                  className="w-full rounded-2xl border-2 border-[var(--border-color)] bg-[var(--bg-subtle)] p-4 text-lg font-bold text-[var(--text-primary)] outline-none transition focus:border-[#1CB0F6] focus:bg-[var(--bg-card)]"
                 />
               </div>
             )}
@@ -884,7 +1008,7 @@ function LessonPlayerContent() {
             {currentExercise.hint && !feedback && (
               <div className="mt-4">
                 {showHint ? (
-                  <p className="inline-block rounded-xl bg-[#FFF8DC] px-3.5 py-2 text-xs font-extrabold text-[#CC8B00]">
+                  <p className="inline-block rounded-xl bg-[#FFC800]/20 px-3.5 py-2 text-xs font-extrabold text-[#CC8B00]">
                     💡 Hint: {currentExercise.hint}
                   </p>
                 ) : (
@@ -902,22 +1026,22 @@ function LessonPlayerContent() {
         )}
       </main>
 
-      {/* Bottom Action Bar / Feedback Banner */}
+      {/* Bottom Action Bar / Slide-Up Feedback Banner */}
       <footer
         className={`border-t-2 px-4 py-5 transition-colors sm:px-6 ${
           feedback
             ? `${animationsEnabled ? "animate-slide-up " : ""}${
                 feedback.is_correct
-                  ? "border-[#A5ED6E] bg-[#D7FFB8]"
-                  : "border-[#FFB3B5] bg-[#FFDFE0]"
+                  ? "border-[#58CC02] bg-[#58CC02]/15"
+                  : "border-[#FF4B4B] bg-[#FF4B4B]/15"
               }`
-            : "border-[#E5E5E5] bg-white"
+            : "border-[var(--border-color)] bg-[var(--bg-surface)]"
         }`}
       >
         <div className="mx-auto flex max-w-4xl flex-col items-center justify-between gap-4 sm:flex-row">
           {!feedback ? (
             <>
-              <div className="text-sm font-bold text-[#AFAFAF]">
+              <div className="text-sm font-bold text-[var(--text-muted)]">
                 {currentExercise?.exercise_type === "match_pairs"
                   ? "Tap matching pairs above to continue"
                   : "Check your answer when ready"}
@@ -927,7 +1051,7 @@ function LessonPlayerContent() {
                   type="button"
                   disabled={!hasReadyAnswer() || submitting}
                   onClick={handleCheckAnswer}
-                  className="w-full rounded-2xl border-2 border-[#46A302] border-b-4 bg-[#58CC02] px-10 py-3.5 text-sm font-extrabold uppercase tracking-wider text-white transition active:translate-y-[2px] active:border-b-2 disabled:cursor-not-allowed disabled:border-[#CECECE] disabled:bg-[#E5E5E5] disabled:text-[#AFAFAF] sm:w-auto"
+                  className="w-full rounded-2xl border-2 border-[#46A302] border-b-4 bg-[#58CC02] px-10 py-3.5 text-sm font-extrabold uppercase tracking-wider text-white transition active:translate-y-[2px] active:border-b-2 disabled:cursor-not-allowed disabled:border-[var(--border-color)] disabled:bg-[var(--node-locked-bg)] disabled:text-[var(--text-muted)] sm:w-auto"
                 >
                   {submitting ? "Checking..." : "Check"}
                 </button>
@@ -944,23 +1068,42 @@ function LessonPlayerContent() {
                   {feedback.is_correct ? "✓" : "✕"}
                 </div>
                 <div>
-                  <p
-                    className={`text-lg font-black ${
-                      feedback.is_correct ? "text-[#46A302]" : "text-[#EA2B2B]"
-                    }`}
-                  >
-                    {feedback.is_correct
-                      ? "Nicely done!"
-                      : `Correct answer: ${
-                          typeof feedback.correct_answer === "string"
-                            ? feedback.correct_answer
-                            : "Matched pairs"
-                        }`}
-                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p
+                      className={`text-lg font-black ${
+                        feedback.is_correct
+                          ? "text-[#58CC02]"
+                          : "text-[#FF4B4B]"
+                      }`}
+                    >
+                      {feedback.is_correct
+                        ? "Nicely done!"
+                        : `Correct answer: ${
+                            typeof feedback.correct_answer === "string"
+                              ? feedback.correct_answer
+                              : "Matched pairs"
+                          }`}
+                    </p>
+                    {typeof feedback.correct_answer === "string" && (
+                      <SpeakerButton
+                        text={feedback.correct_answer}
+                        lang={
+                          /[\u0900-\u097F]/.test(feedback.correct_answer)
+                            ? "hi-IN"
+                            : targetCourseSpeechLang
+                        }
+                        spokenAudioEnabled={spokenAudio}
+                        speechSpeed={speechSpeed}
+                        size="sm"
+                      />
+                    )}
+                  </div>
                   {feedback.explanation && (
                     <p
                       className={`text-sm font-bold ${
-                        feedback.is_correct ? "text-[#46A302]" : "text-[#EA2B2B]"
+                        feedback.is_correct
+                          ? "text-[#46A302] dark:text-[#89E219]"
+                          : "text-[#EA2B2B] dark:text-[#FF8C8C]"
                       }`}
                     >
                       {feedback.explanation}
@@ -992,13 +1135,13 @@ function LessonPlayerContent() {
 
       {/* Exit Confirmation Modal */}
       {showExitConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="animate-pop-in w-full max-w-sm rounded-3xl border-2 border-[#E5E5E5] bg-white p-6 text-center shadow-xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="animate-pop-in w-full max-w-sm rounded-3xl border-2 border-[var(--border-color)] bg-[var(--bg-card)] p-6 text-center shadow-xl">
             <OwlMascot mood="sad" size={76} className="mx-auto" />
-            <h2 className="mt-3 text-xl font-black text-[#3C3C3C]">
+            <h2 className="mt-3 text-xl font-black text-[var(--text-primary)]">
               Wait, don&apos;t go!
             </h2>
-            <p className="mt-1 text-sm font-bold text-[#777777]">
+            <p className="mt-1 text-sm font-bold text-[var(--text-secondary)]">
               You&apos;ll lose your progress in this lesson if you quit now.
             </p>
             <div className="mt-5 flex flex-col gap-2.5">
@@ -1011,8 +1154,11 @@ function LessonPlayerContent() {
               </button>
               <button
                 type="button"
-                onClick={() => router.push("/")}
-                className="w-full rounded-2xl py-2.5 text-sm font-extrabold uppercase text-[#EA2B2B] hover:bg-[#FFDFE0]"
+                onClick={() => {
+                  stopSpeech();
+                  router.push("/");
+                }}
+                className="w-full rounded-2xl py-2.5 text-sm font-extrabold uppercase text-[#FF4B4B] hover:bg-[#FF4B4B]/10"
               >
                 Quit Lesson
               </button>
@@ -1030,6 +1176,7 @@ function LessonPlayerContent() {
         onClose={() => {
           setOutOfHeartsModal(false);
           if (hearts <= 0) {
+            stopSpeech();
             router.push("/");
           }
         }}
@@ -1050,9 +1197,9 @@ export default function LessonPlayerPage() {
   return (
     <Suspense
       fallback={
-        <div className="flex min-h-screen flex-col items-center justify-center bg-white p-6">
+        <div className="flex min-h-screen flex-col items-center justify-center bg-[var(--bg-page)] p-6">
           <OwlMascot mood="thinking" size={88} className="animate-bounce" />
-          <p className="mt-4 text-lg font-extrabold text-[#777777]">
+          <p className="mt-4 text-lg font-extrabold text-[var(--text-secondary)]">
             Loading lesson...
           </p>
         </div>

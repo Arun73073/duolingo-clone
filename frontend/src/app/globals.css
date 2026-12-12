@@ -1,8 +1,21 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #3c3c3c;
+  --bg-page: #ffffff;
+  --bg-surface: #ffffff;
+  --bg-card: #ffffff;
+  --bg-subtle: #f7f7f7;
+  --border-color: #e5e5e5;
+  --border-strong: #cecece;
+  --text-primary: #3c3c3c;
+  --text-secondary: #777777;
+  --text-muted: #afafaf;
+  --nav-active-bg: #ddf4ff;
+  --nav-active-border: #84d8ff;
+  --nav-active-text: #1cb0f6;
+  --node-locked-bg: #e5e5e5;
+  --node-locked-border: #cecece;
+  --node-locked-icon: #afafaf;
   --duo-green: #58cc02;
   --duo-green-dark: #46a302;
   --duo-blue: #1cb0f6;
@@ -12,14 +25,32 @@
   --duo-gold: #ffc800;
   --duo-orange: #ff9600;
   --duo-purple: #ce82ff;
-  --duo-border: #e5e5e5;
+}
+
+html.dark {
+  --bg-page: #131f24;
+  --bg-surface: #131f24;
+  --bg-card: #18272e;
+  --bg-subtle: #202f36;
+  --border-color: #37464f;
+  --border-strong: #4b5e69;
+  --text-primary: #f1f7fb;
+  --text-secondary: #9bb1bd;
+  --text-muted: #6c818d;
+  --nav-active-bg: #19323d;
+  --nav-active-border: #3f85a9;
+  --nav-active-text: #49c0f8;
+  --node-locked-bg: #37464f;
+  --node-locked-border: #263239;
+  --node-locked-icon: #52656f;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
+  background: var(--bg-page);
+  color: var(--text-primary);
   font-family: var(--font-nunito), system-ui, -apple-system, sans-serif;
   overflow-x: hidden;
+  transition: background-color 0.2s ease, color 0.2s ease;
 }
 
 @keyframes floatPulse {
@@ -75,4 +106,14 @@ body {
 
 .animate-slide-up {
   animation: slideUp 0.22s ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-float-pulse,
+  .animate-shake,
+  .animate-pop-in,
+  .animate-slide-up {
+    animation: none !important;
+    transition: none !important;
+  }
 }

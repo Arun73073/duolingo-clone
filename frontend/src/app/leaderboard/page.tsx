@@ -74,14 +74,14 @@ export default function LeaderboardPage() {
               {[0, 1, 2].map((i) => (
                 <div
                   key={i}
-                  className="h-36 animate-pulse rounded-3xl bg-[#F0F0F0]"
+                  className="h-36 animate-pulse rounded-3xl bg-[var(--bg-subtle)]"
                 />
               ))}
             </div>
             {[0, 1, 2, 3].map((i) => (
               <div
                 key={i}
-                className="h-16 animate-pulse rounded-2xl bg-[#F0F0F0]"
+                className="h-16 animate-pulse rounded-2xl bg-[var(--bg-subtle)]"
               />
             ))}
           </div>
@@ -101,12 +101,12 @@ export default function LeaderboardPage() {
                 {topThree.map((entry) => (
                   <div
                     key={entry.user_id}
-                    className={`flex flex-col items-center rounded-3xl border-2 border-b-4 p-4 text-center ${
+                    className={`flex flex-col items-center rounded-3xl border-2 border-b-4 p-4 text-center transition hover:scale-[1.01] ${
                       entry.rank === 1
-                        ? "border-[#FFC800] bg-[#FFFDF0]"
+                        ? "border-[#FFC800] bg-[#FFC800]/10"
                         : entry.is_current_user
-                        ? "border-[#1CB0F6] bg-[#DDF4FF]"
-                        : "border-[#E5E5E5] bg-white"
+                        ? "border-[var(--nav-active-border)] bg-[var(--nav-active-bg)]"
+                        : "border-[var(--border-color)] bg-[var(--bg-card)]"
                     }`}
                   >
                     <span className="text-3xl">{getMedal(entry.rank)}</span>
@@ -116,7 +116,7 @@ export default function LeaderboardPage() {
                     >
                       {entry.display_name.slice(0, 2).toUpperCase()}
                     </div>
-                    <p className="mt-2 truncate text-sm font-black text-[#3C3C3C]">
+                    <p className="mt-2 truncate text-sm font-black text-[var(--text-primary)]">
                       {entry.display_name}
                     </p>
                     <p className="mt-0.5 text-sm font-black text-[#58CC02]">
@@ -131,8 +131,8 @@ export default function LeaderboardPage() {
             )}
 
             {/* Full Ranked List */}
-            <div className="mt-6 overflow-hidden rounded-3xl border-2 border-[#E5E5E5] bg-white shadow-xs">
-              <div className="flex items-center justify-between border-b-2 border-[#F0F0F0] bg-[#FAFAFA] px-5 py-3 text-xs font-black uppercase tracking-wider text-[#AFAFAF]">
+            <div className="mt-6 overflow-hidden rounded-3xl border-2 border-[var(--border-color)] bg-[var(--bg-card)]">
+              <div className="flex items-center justify-between border-b-2 border-[var(--border-color)] bg-[var(--bg-subtle)] px-5 py-3 text-xs font-black uppercase tracking-wider text-[var(--text-muted)]">
                 <span>Learner</span>
                 <span>Total XP</span>
               </div>
@@ -142,18 +142,20 @@ export default function LeaderboardPage() {
                   key={entry.user_id}
                   className={`flex items-center justify-between px-5 py-4 transition ${
                     idx !== entries.length - 1
-                      ? "border-b-2 border-[#F0F0F0]"
+                      ? "border-b-2 border-[var(--border-color)]"
                       : ""
                   } ${
                     entry.is_current_user
-                      ? "bg-[#DDF4FF]"
-                      : "hover:bg-[#FAFAFA]"
+                      ? "bg-[var(--nav-active-bg)]"
+                      : "hover:bg-[var(--bg-subtle)]"
                   }`}
                 >
                   <div className="flex items-center gap-4">
                     <span
                       className={`w-8 text-center text-lg font-black ${
-                        entry.rank <= 3 ? "text-2xl" : "text-[#777777]"
+                        entry.rank <= 3
+                          ? "text-2xl"
+                          : "text-[var(--text-secondary)]"
                       }`}
                     >
                       {getMedal(entry.rank)}
@@ -168,7 +170,7 @@ export default function LeaderboardPage() {
 
                     <div>
                       <div className="flex items-center gap-2">
-                        <p className="text-base font-extrabold text-[#3C3C3C]">
+                        <p className="text-base font-extrabold text-[var(--text-primary)]">
                           {entry.display_name}
                         </p>
                         {entry.is_current_user && (
@@ -177,14 +179,14 @@ export default function LeaderboardPage() {
                           </span>
                         )}
                       </div>
-                      <p className="text-xs font-bold text-[#777777]">
+                      <p className="text-xs font-bold text-[var(--text-secondary)]">
                         🔥 {entry.current_streak} day streak
                       </p>
                     </div>
                   </div>
 
                   <div className="text-right">
-                    <p className="text-base font-black text-[#3C3C3C]">
+                    <p className="text-base font-black text-[var(--text-primary)]">
                       {entry.xp} XP
                     </p>
                     {entry.rank <= 3 && (

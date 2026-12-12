@@ -43,20 +43,19 @@ export function HeartsModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <div className="animate-pop-in w-full max-w-md rounded-3xl border-2 border-[#E5E5E5] bg-white p-6 shadow-xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+      <div className="animate-pop-in w-full max-w-md rounded-3xl border-2 border-[var(--border-color)] bg-[var(--bg-card)] p-6 shadow-xl">
         <div className="flex flex-col items-center text-center">
           <OwlMascot mood={hearts === 0 ? "sad" : "happy"} size={84} />
-          <h2 className="mt-3 text-2xl font-extrabold text-[#3C3C3C]">
+          <h2 className="mt-3 text-2xl font-extrabold text-[var(--text-primary)]">
             {hearts === 0 ? "You ran out of hearts!" : "Hearts"}
           </h2>
-          <p className="mt-1 text-sm font-semibold text-[#777777]">
+          <p className="mt-1 text-sm font-semibold text-[var(--text-secondary)]">
             {hearts >= maxHearts
               ? "Your hearts are completely full!"
               : `You currently have ${hearts} of ${maxHearts} hearts. Hearts also regenerate 1 every 30 minutes.`}
           </p>
 
-          {/* Hearts visual row */}
           <div className="my-4 flex items-center gap-2">
             {Array.from({ length: maxHearts }).map((_, idx) => (
               <span
@@ -107,7 +106,7 @@ export function HeartsModal({
           <button
             type="button"
             onClick={onClose}
-            className="mt-4 w-full rounded-2xl border-2 border-[#E5E5E5] border-b-4 bg-white py-3 text-sm font-extrabold uppercase tracking-wide text-[#777777] transition hover:bg-[#F7F7F7] active:translate-y-[2px] active:border-b-2"
+            className="mt-4 w-full rounded-2xl border-2 border-[var(--border-color)] border-b-4 bg-[var(--bg-subtle)] py-3 text-sm font-extrabold uppercase tracking-wide text-[var(--text-secondary)] transition hover:opacity-90 active:translate-y-[2px] active:border-b-2"
           >
             {hearts === 0 ? "Back to Learning Path" : "Close"}
           </button>

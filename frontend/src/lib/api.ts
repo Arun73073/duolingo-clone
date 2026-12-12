@@ -1,5 +1,6 @@
 import {
   CheckPairResponse,
+  ClaimChestResponse,
   CompleteLessonResponse,
   Course,
   LeaderboardEntry,
@@ -84,12 +85,22 @@ export function updateUserSettings(payload: {
   daily_xp_goal?: number;
   active_course_id?: number;
   sound_effects?: boolean;
+  spoken_audio?: boolean;
+  auto_pronounce?: boolean;
+  speech_speed?: "normal" | "slow";
   animations_enabled?: boolean;
   daily_reminder?: boolean;
 }): Promise<UserProfile> {
   return apiRequest<UserProfile>("/api/users/me/settings", {
     method: "PATCH",
     body: JSON.stringify(payload),
+  });
+}
+
+export function claimUnitChest(unitId: number): Promise<ClaimChestResponse> {
+  return apiRequest<ClaimChestResponse>("/api/users/me/claim-chest", {
+    method: "POST",
+    body: JSON.stringify({ unit_id: unitId }),
   });
 }
 
