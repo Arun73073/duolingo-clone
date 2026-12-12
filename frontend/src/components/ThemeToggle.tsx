@@ -7,7 +7,7 @@ interface ThemeToggleProps {
 }
 
 export function ThemeToggle({ variant = "pill" }: ThemeToggleProps) {
-  const { theme, resolvedTheme, setTheme, toggleTheme } = useTheme();
+  const { theme, resolvedTheme, mounted, setTheme, toggleTheme } = useTheme();
 
   if (variant === "segmented") {
     const options: { value: ThemeMode; label: string; icon: string }[] = [
@@ -19,7 +19,8 @@ export function ThemeToggle({ variant = "pill" }: ThemeToggleProps) {
     return (
       <div className="grid grid-cols-3 gap-2.5">
         {options.map((opt) => {
-          const active = theme === opt.value;
+          // Wait until mounted so server & client initial HTML match exactly
+          const active = mounted && theme === opt.value;
           return (
             <button
               key={opt.value}
@@ -40,18 +41,23 @@ export function ThemeToggle({ variant = "pill" }: ThemeToggleProps) {
     );
   }
 
+  // Render a consistent neutral state before hydration completes
+  const icon = mounted ? (resolvedTheme === "dark" ? "🌙" : "☀️") : "🌗";
+  const label = mounted ? (resolvedTheme === "dark" ? "Dark" : "Light") : "Theme";
+  const title = mounted
+    ? `Switch to ${resolvedTheme === "dark" ? "Light" : "Dark"} mode`
+    : "Toggle color theme";
+
   return (
     <button
       type="button"
       onClick={toggleTheme}
-      title={`Switch to ${resolvedTheme === "dark" ? "Light" : "Dark"} mode`}
+      title={title}
       aria-label="Toggle color theme"
       className="flex items-center gap-1.5 rounded-xl border-2 border-[var(--border-color)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs font-extrabold text-[var(--text-primary)] transition hover:bg-[var(--bg-subtle)]"
     >
-      <span>{resolvedTheme === "dark" ? "🌙" : "☀️"}</span>
-      <span className="hidden sm:inline">
-        {resolvedTheme === "dark" ? "Dark" : "Light"}
-      </span>
+      <span>{icon}</span>
+      <span className="hidden sm:inline">{label}</span>
     </button>
   );
 }

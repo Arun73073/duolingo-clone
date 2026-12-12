@@ -4,7 +4,7 @@ import {
   createContext,
   useContext,
   useEffect,
-  useState,
+  useSyncExternalStore,
 } from "react";
 
 export type ThemeMode = "light" | "dark" | "system";
@@ -12,6 +12,7 @@ export type ThemeMode = "light" | "dark" | "system";
 interface ThemeContextValue {
   theme: ThemeMode;
   resolvedTheme: "light" | "dark";
+  mounted: boolean;
   setTheme: (mode: ThemeMode) => void;
   toggleTheme: () => void;
 }
@@ -19,11 +20,13 @@ interface ThemeContextValue {
 const ThemeContext = createContext<ThemeContextValue>({
   theme: "system",
   resolvedTheme: "light",
+  mounted: false,
   setTheme: () => {},
   toggleTheme: () => {},
 });
 
 const STORAGE_KEY = "duo_theme";
+const THEME_EVENT = "duo-theme-change";
 
 function getSystemTheme(): "light" | "dark" {
   if (typeof window === "undefined") return "light";
@@ -32,50 +35,82 @@ function getSystemTheme(): "light" | "dark" {
     : "light";
 }
 
-function applyThemeToDom(mode: ThemeMode): "light" | "dark" {
-  const resolved = mode === "system" ? getSystemTheme() : mode;
-  if (typeof document !== "undefined") {
-    document.documentElement.classList.toggle("dark", resolved === "dark");
-    document.documentElement.dataset.theme = resolved;
+function readStoredTheme(): ThemeMode {
+  if (typeof window === "undefined") return "system";
+  const saved = localStorage.getItem(STORAGE_KEY);
+  if (saved === "light" || saved === "dark" || saved === "system") {
+    return saved;
   }
-  return resolved;
+  return "system";
+}
+
+function applyThemeToDom(mode: ThemeMode): void {
+  if (typeof document === "undefined") return;
+  const resolved = mode === "system" ? getSystemTheme() : mode;
+  document.documentElement.classList.toggle("dark", resolved === "dark");
+  document.documentElement.dataset.theme = resolved;
+}
+
+function subscribeMounted() {
+  return () => {};
+}
+
+function subscribeThemeStore(callback: () => void) {
+  if (typeof window === "undefined") return () => {};
+  const media = window.matchMedia("(prefers-color-scheme: dark)");
+  const onChange = () => {
+    applyThemeToDom(readStoredTheme());
+    callback();
+  };
+  window.addEventListener("storage", onChange);
+  window.addEventListener(THEME_EVENT, onChange);
+  media.addEventListener("change", onChange);
+  return () => {
+    window.removeEventListener("storage", onChange);
+    window.removeEventListener(THEME_EVENT, onChange);
+    media.removeEventListener("change", onChange);
+  };
+}
+
+function getThemeSnapshot(): string {
+  const mode = readStoredTheme();
+  const resolved = mode === "system" ? getSystemTheme() : mode;
+  return `${mode}:${resolved}`;
+}
+
+function getThemeServerSnapshot(): string {
+  return "system:light";
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [theme, setThemeState] = useState<ThemeMode>(() => {
-    if (typeof window === "undefined") return "system";
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved === "light" || saved === "dark" || saved === "system") {
-      return saved;
-    }
-    return "system";
-  });
-
-  const [systemPref, setSystemPref] = useState<"light" | "dark">(() =>
-    getSystemTheme()
+  // Always matches server during hydration, then reads client preferences cleanly
+  const mounted = useSyncExternalStore(
+    subscribeMounted,
+    () => true,
+    () => false
   );
 
-  const resolvedTheme: "light" | "dark" =
-    theme === "system" ? systemPref : theme;
+  const snapshot = useSyncExternalStore(
+    subscribeThemeStore,
+    getThemeSnapshot,
+    getThemeServerSnapshot
+  );
+
+  const [theme, resolvedTheme] = snapshot.split(":") as [
+    ThemeMode,
+    "light" | "dark"
+  ];
 
   useEffect(() => {
     applyThemeToDom(theme);
-    localStorage.setItem(STORAGE_KEY, theme);
-
-    if (theme !== "system") return;
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const listener = () => {
-      const nextSys = getSystemTheme();
-      setSystemPref(nextSys);
-      applyThemeToDom("system");
-    };
-    media.addEventListener("change", listener);
-    return () => media.removeEventListener("change", listener);
-  }, [theme]);
+  }, [theme, resolvedTheme]);
 
   function setTheme(mode: ThemeMode) {
-    setThemeState(mode);
-    applyThemeToDom(mode);
+    if (typeof window !== "undefined") {
+      localStorage.setItem(STORAGE_KEY, mode);
+      applyThemeToDom(mode);
+      window.dispatchEvent(new Event(THEME_EVENT));
+    }
   }
 
   function toggleTheme() {
@@ -85,7 +120,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <ThemeContext.Provider
-      value={{ theme, resolvedTheme, setTheme, toggleTheme }}
+      value={{ theme, resolvedTheme, mounted, setTheme, toggleTheme }}
     >
       {children}
     </ThemeContext.Provider>

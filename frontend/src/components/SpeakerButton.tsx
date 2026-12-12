@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import {
   getStoredSoundSettings,
   SpeechSpeed,
@@ -17,6 +17,10 @@ interface SpeakerButtonProps {
   className?: string;
 }
 
+function emptySubscribe() {
+  return () => {};
+}
+
 export function SpeakerButton({
   text,
   lang,
@@ -29,10 +33,17 @@ export function SpeakerButton({
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
+  const mounted = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
+
+  // Server & initial hydration render consistently use true unless explicit prop is given
   const enabled =
     spokenAudioEnabled !== undefined
       ? spokenAudioEnabled
-      : typeof window !== "undefined"
+      : mounted
       ? getStoredSoundSettings().spokenAudio
       : true;
 
