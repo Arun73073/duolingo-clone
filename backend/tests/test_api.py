@@ -12,7 +12,12 @@ from app.main import app
 from app.models import Course, LessonAttempt, Skill, Unit, User, UserSkillProgress
 from app.seed import seed_database
 from app.services.gamification import normalize_text
-from app.services.tts import MEMORY_AUDIO_CACHE, build_ssml, normalize_speech_lang
+from app.services.tts import (
+    MEMORY_AUDIO_CACHE,
+    _is_macos_say_available,
+    build_ssml,
+    normalize_speech_lang,
+)
 
 
 class DuolingoBackendTests(unittest.TestCase):
@@ -356,8 +361,10 @@ class DuolingoBackendTests(unittest.TestCase):
         self.assertIn('<phoneme alphabet="ipa" ph="ˈwɛnzdeɪ">Wednesday</phoneme>', ssml)
         self.assertIn('<break time="280ms"/>', ssml)
 
-        # Without keys configured, /api/tts/status reports browser fallback and /api/tts returns 503 cleanly
-        with patch.dict(os.environ, {}, clear=False):
+        # Without cloud keys OR macOS say available, /api/tts/status reports browser fallback and /api/tts returns 503 cleanly
+        with patch.dict(os.environ, {}, clear=False), patch(
+            "app.services.tts._is_macos_say_available", return_value=False
+        ):
             os.environ.pop("AZURE_SPEECH_KEY", None)
             os.environ.pop("AZURE_SPEECH_REGION", None)
             os.environ.pop("GOOGLE_TTS_API_KEY", None)
@@ -365,11 +372,51 @@ class DuolingoBackendTests(unittest.TestCase):
             self.assertEqual(status_res.status_code, 200)
             self.assertFalse(status_res.json()["configured"])
             self.assertEqual(status_res.json()["english_voice"], "en-GB-SoniaNeural")
+            self.assertEqual(status_res.json()["hindi_voice"], "hi-IN-SwaraNeural")
 
             unavail = self.client.post(
                 "/api/tts", json={"text": "Hello.", "lang": "en-GB", "speed": "normal"}
             )
             self.assertEqual(unavail.status_code, 503)
+
+        # On macOS without cloud keys, native say synthesizer serves real en-GB & hi-IN audio
+        if _is_macos_say_available():
+            MEMORY_AUDIO_CACHE.clear()
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("AZURE_SPEECH_KEY", None)
+                os.environ.pop("AZURE_SPEECH_REGION", None)
+                os.environ.pop("GOOGLE_TTS_API_KEY", None)
+                macos_status = self.client.get("/api/tts/status")
+                self.assertEqual(macos_status.status_code, 200)
+                self.assertTrue(macos_status.json()["configured"])
+                self.assertEqual(macos_status.json()["provider"], "macos_say")
+                self.assertEqual(
+                    macos_status.json()["english_voice"], "Shelley (English (UK))"
+                )
+                self.assertEqual(macos_status.json()["hindi_voice"], "Lekha")
+
+                macos_phrases = [
+                    ("Hello.", "en-GB", "Shelley (English (UK))"),
+                    ("How are you?", "en-GB", "Shelley (English (UK))"),
+                    ("नमस्ते।", "hi-IN", "Lekha"),
+                    ("आप कैसे हैं?", "hi-IN", "Lekha"),
+                ]
+                for text, lang, expected_voice in macos_phrases:
+                    res = self.client.post(
+                        "/api/tts", json={"text": text, "lang": lang, "speed": "normal"}
+                    )
+                    self.assertEqual(res.status_code, 200)
+                    self.assertEqual(res.headers.get("content-type"), "audio/mp4")
+                    self.assertEqual(res.headers.get("x-tts-provider"), "macos_say")
+                    self.assertEqual(res.headers.get("x-tts-voice"), expected_voice)
+                    self.assertGreater(len(res.content), 1000)
+
+                replay_hi = self.client.post(
+                    "/api/tts",
+                    json={"text": "नमस्ते।", "lang": "hi-IN", "speed": "normal"},
+                )
+                self.assertEqual(replay_hi.status_code, 200)
+                self.assertEqual(replay_hi.headers.get("x-tts-cache"), "memory")
 
         # With Azure credentials configured (mocking network), test all phrases + caching
         MEMORY_AUDIO_CACHE.clear()

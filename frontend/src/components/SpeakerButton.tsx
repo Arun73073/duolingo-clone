@@ -61,6 +61,17 @@ export function SpeakerButton({
       return;
     }
 
+    const handleResult = (res: { started: boolean; reason?: string }) => {
+      if (res.started) return;
+      if (res.reason === "no_voice_for_lang") {
+        setStatusMessage(`No ${lang} voice installed in this browser`);
+        setTimeout(() => setStatusMessage(null), 2600);
+      } else if (res.reason === "unsupported") {
+        setStatusMessage("Speech unavailable in this browser");
+        setTimeout(() => setStatusMessage(null), 2200);
+      }
+    };
+
     // Call speakText synchronously without awaiting before speechSynthesis.speak()
     const maybePromise = speakText(text, {
       lang,
@@ -70,15 +81,9 @@ export function SpeakerButton({
     });
 
     if (maybePromise instanceof Promise) {
-      maybePromise.then((res) => {
-        if (!res.started && res.reason === "unsupported") {
-          setStatusMessage("Speech unavailable in this browser");
-          setTimeout(() => setStatusMessage(null), 2200);
-        }
-      });
-    } else if (!maybePromise.started && maybePromise.reason === "unsupported") {
-      setStatusMessage("Speech unavailable in this browser");
-      setTimeout(() => setStatusMessage(null), 2200);
+      maybePromise.then(handleResult);
+    } else {
+      handleResult(maybePromise);
     }
   }
 

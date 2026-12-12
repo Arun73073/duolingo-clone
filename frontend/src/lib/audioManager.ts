@@ -33,6 +33,12 @@ let pendingSpeechTimer: ReturnType<typeof setTimeout> | null = null;
 let cachedVoices: SpeechSynthesisVoice[] = [];
 let cloudTtsConfigured: boolean | null = null;
 let cloudEnglishVoiceName = "en-GB-SoniaNeural";
+let cloudVoicesByLang: Record<string, string> = {
+  "en-GB": "en-GB-SoniaNeural",
+  "hi-IN": "hi-IN-SwaraNeural",
+  "es-ES": "es-ES-ElviraNeural",
+  "fr-FR": "fr-FR-DeniseNeural",
+};
 
 // Warm up browser speech synthesis voices as soon as module loads on client
 if (typeof window !== "undefined" && "speechSynthesis" in window) {
@@ -61,6 +67,9 @@ export async function refreshCloudTtsStatus(): Promise<{
       const data = await resp.json();
       cloudTtsConfigured = Boolean(data.configured);
       cloudEnglishVoiceName = data.english_voice || "en-GB-SoniaNeural";
+      if (data.voices && typeof data.voices === "object") {
+        cloudVoicesByLang = data.voices;
+      }
       return {
         configured: cloudTtsConfigured,
         providerLabel: data.provider_label || "Neural TTS",
@@ -162,6 +171,26 @@ export function detectExerciseSpeechLang(
   return mapCourseCodeToSpeechLang(courseLangCode);
 }
 
+export function formatBlankForSpeech(
+  text: string,
+  fallbackCourseLang = "hi-IN"
+): string {
+  const isHindiOrTarget =
+    /[\u0900-\u097F]/.test(text) || fallbackCourseLang !== "en-GB";
+  return text.replace(/___/g, isHindiOrTarget ? " , " : "blank");
+}
+
+export function detectOptionSpeechLang(
+  optionText: string,
+  questionLang: string,
+  targetCourseLang: string
+): string {
+  if (/[\u0900-\u097F]/.test(optionText)) {
+    return "hi-IN";
+  }
+  return questionLang === "en-GB" ? targetCourseLang : "en-GB";
+}
+
 export function stopSpeech(): void {
   speechRequestSeq += 1;
   if (pendingSpeechTimer) {
@@ -210,15 +239,16 @@ function findBestBrowserVoice(lang: string): SpeechSynthesisVoice | null {
   const target = normalizeSpeechLang(lang).toLowerCase();
   const prefix = target.split("-")[0];
 
-  const exactLocale = voices.filter((v) => v.lang.toLowerCase() === target);
+  const exactLocale = voices.filter(
+    (v) => v.lang.replace(/_/g, "-").toLowerCase() === target
+  );
   const pool =
     exactLocale.length > 0
       ? exactLocale
-      : voices.filter(
-          (v) =>
-            v.lang.toLowerCase().startsWith(`${prefix}-`) ||
-            v.lang.toLowerCase() === prefix
-        );
+      : voices.filter((v) => {
+          const vLang = v.lang.replace(/_/g, "-").toLowerCase();
+          return vLang.startsWith(`${prefix}-`) || vLang === prefix;
+        });
 
   if (!pool.length) return null;
 
@@ -234,7 +264,7 @@ function findBestBrowserVoice(lang: string): SpeechSynthesisVoice | null {
       "google uk english female",
       "female",
     ],
-    "hi-in": ["swara", "lekha", "google हिन्दी", "female"],
+    "hi-in": ["swara", "lekha", "kalpana", "heera", "google हिन्दी", "hindi", "female"],
     "es-es": ["elvira", "mónica", "monica", "luciana", "female"],
     "fr-fr": ["denise", "amélie", "amelie", "audrey", "female"],
   };
@@ -260,8 +290,11 @@ function findBestBrowserVoice(lang: string): SpeechSynthesisVoice | null {
     const aPrefIdx = preferred.findIndex((p) => aName.includes(p));
     const bPrefIdx = preferred.findIndex((p) => bName.includes(p));
 
-    const aScore = aAvoid + (aPrefIdx >= 0 ? 100 - aPrefIdx * 5 : 0);
-    const bScore = bAvoid + (bPrefIdx >= 0 ? 100 - bPrefIdx * 5 : 0);
+    const aLocal = a.localService ? 15 : 0;
+    const bLocal = b.localService ? 15 : 0;
+
+    const aScore = aAvoid + aLocal + (aPrefIdx >= 0 ? 100 - aPrefIdx * 5 : 0);
+    const bScore = bAvoid + bLocal + (bPrefIdx >= 0 ? 100 - bPrefIdx * 5 : 0);
     return bScore - aScore;
   });
 
@@ -275,7 +308,13 @@ export function getBestBrowserVoiceName(lang = "en-GB"): string | null {
 
 export interface SpeakResult {
   started: boolean;
-  reason?: "muted" | "unsupported" | "empty" | "cancelled" | "autoplay_blocked";
+  reason?:
+    | "muted"
+    | "unsupported"
+    | "empty"
+    | "cancelled"
+    | "autoplay_blocked"
+    | "no_voice_for_lang";
   voiceMatched?: boolean;
   voiceName?: string;
   engine?: "neural" | "browser";
@@ -299,6 +338,19 @@ function speakWithBrowserSync(
   }
 
   try {
+    const voicesLoaded = getVoicesList();
+    const chosenVoice = findBestBrowserVoice(lang);
+    // Never silently read Hindi/Spanish/French using an English voice
+    if (voicesLoaded.length > 0 && lang !== "en-GB" && !chosenVoice) {
+      onStateChange?.("idle");
+      return {
+        started: false,
+        reason: "no_voice_for_lang",
+        voiceMatched: false,
+        engine: "browser",
+      };
+    }
+
     const synth = window.speechSynthesis;
     const wasBusy = synth.speaking || synth.pending;
 
@@ -310,13 +362,12 @@ function speakWithBrowserSync(
       }
 
       const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = lang;
+      utterance.lang = chosenVoice?.lang || lang;
       utterance.rate = speed === "slow" ? 0.72 : 0.94;
       utterance.pitch = 1.02;
 
-      const matchedVoice = findBestBrowserVoice(lang);
-      if (matchedVoice) {
-        utterance.voice = matchedVoice;
+      if (chosenVoice) {
+        utterance.voice = chosenVoice;
       }
 
       // Hold strong reference so Chromium doesn't GC the utterance mid-playback
@@ -376,11 +427,10 @@ function speakWithBrowserSync(
       issueSpeak();
     }
 
-    const chosen = findBestBrowserVoice(lang);
     return {
       started: true,
-      voiceMatched: !!chosen,
-      voiceName: chosen?.name,
+      voiceMatched: !!chosenVoice,
+      voiceName: chosenVoice?.name,
       engine: "browser",
     };
   } catch {
@@ -391,6 +441,7 @@ function speakWithBrowserSync(
 
 function playBlobUrl(
   blobUrl: string,
+  lang: string,
   requestSeq: number,
   isAuto: boolean,
   onStateChange?: (state: "idle" | "loading" | "playing") => void,
@@ -424,7 +475,7 @@ function playBlobUrl(
         resolve({
           started: true,
           voiceMatched: true,
-          voiceName: cloudEnglishVoiceName,
+          voiceName: cloudVoicesByLang[lang] || cloudEnglishVoiceName,
           engine: "neural",
         });
       })
@@ -471,16 +522,20 @@ export function speakText(
 
   stopSpeech();
   const mySeq = speechRequestSeq;
-  const normLang = normalizeSpeechLang(options.lang);
+  // Never read Devanagari Hindi characters with an English voice
+  const normLang = /[\u0900-\u097F]/.test(cleanText)
+    ? "hi-IN"
+    : normalizeSpeechLang(options.lang);
   const speed = options.speed || settings.speechSpeed;
   const cacheKey = `${normLang}:${speed}:${cleanText}`;
   const isAuto = Boolean(options.isAuto);
 
-  // 1. Instant client MP3 replay if already cached
+  // 1. Instant client audio replay if already cached
   const cachedBlobUrl = clientAudioCache.get(cacheKey);
   if (cachedBlobUrl) {
     return playBlobUrl(
       cachedBlobUrl,
+      normLang,
       mySeq,
       isAuto,
       options.onStateChange,
@@ -488,7 +543,7 @@ export function speakText(
     );
   }
 
-  // 2. If cloud neural TTS is known to be unconfigured, run Web Speech SYNCHRONOUSLY
+  // 2. If backend TTS is known to be unavailable, run Web Speech SYNCHRONOUSLY
   // inside the click event so Chrome/Safari never lose user gesture activation!
   if (cloudTtsConfigured === false) {
     return speakWithBrowserSync(
@@ -502,7 +557,7 @@ export function speakText(
     );
   }
 
-  // 3. Request neural MP3 from backend (/api/tts) when configured (or status unknown)
+  // 3. Request audio from backend (/api/tts) when configured (or status unknown)
   return (async () => {
     try {
       options.onStateChange?.("loading");
@@ -524,6 +579,7 @@ export function speakText(
         clientAudioCache.set(cacheKey, blobUrl);
         return playBlobUrl(
           blobUrl,
+          normLang,
           mySeq,
           isAuto,
           options.onStateChange,

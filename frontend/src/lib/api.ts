@@ -108,6 +108,7 @@ export interface TtsStatusResponse {
   provider: string;
   provider_label: string;
   english_voice: string;
+  hindi_voice?: string;
   voices: Record<string, string>;
   configured: boolean;
 }

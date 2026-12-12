@@ -3,18 +3,22 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
+import sys
+import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 from xml.sax.saxutils import escape
 
-# Cache generated MP3 files on disk so repeated phrases never call the API twice
+# Cache generated audio files on disk so repeated phrases never synthesize twice
 TTS_CACHE_DIR = Path(__file__).resolve().parent.parent.parent / "tts_cache"
 MEMORY_AUDIO_CACHE: Dict[str, bytes] = {}
 MAX_MEMORY_CACHE_ITEMS = 250
 
-# Voice configuration per language for Azure AI Speech & Google Cloud TTS
+# Voice configuration per language for Azure AI Speech, Google Cloud TTS, and macOS Say
 AZURE_VOICES = {
     "en-GB": "en-GB-SoniaNeural",
     "hi-IN": "hi-IN-SwaraNeural",
@@ -27,6 +31,13 @@ GOOGLE_VOICES = {
     "hi-IN": "hi-IN-Neural2-A",
     "es-ES": "es-ES-Neural2-A",
     "fr-FR": "fr-FR-Neural2-A",
+}
+
+MACOS_SAY_VOICES = {
+    "en-GB": "Shelley (English (UK))",
+    "hi-IN": "Lekha",
+    "es-ES": "Mónica",
+    "fr-FR": "Shelley (French (France))",
 }
 
 # Curated British English IPA pronunciation dictionary for tricky or commonly
@@ -73,8 +84,12 @@ def normalize_speech_lang(lang: str) -> str:
     return "en-GB"
 
 
+def _is_macos_say_available() -> bool:
+    return sys.platform == "darwin" and bool(shutil.which("say"))
+
+
 def get_active_tts_info() -> dict:
-    """Inspect environment credentials and report the active TTS provider & British voice."""
+    """Inspect environment credentials and system TTS to report active voices."""
     azure_key = os.getenv("AZURE_SPEECH_KEY", "").strip()
     azure_region = os.getenv("AZURE_SPEECH_REGION", "").strip()
     google_key = os.getenv("GOOGLE_TTS_API_KEY", "").strip()
@@ -84,6 +99,7 @@ def get_active_tts_info() -> dict:
             "provider": "azure",
             "provider_label": "Azure AI Speech (Neural)",
             "english_voice": AZURE_VOICES["en-GB"],
+            "hindi_voice": AZURE_VOICES["hi-IN"],
             "voices": AZURE_VOICES,
             "configured": True,
         }
@@ -93,14 +109,26 @@ def get_active_tts_info() -> dict:
             "provider": "google",
             "provider_label": "Google Cloud Text-to-Speech (Neural2)",
             "english_voice": GOOGLE_VOICES["en-GB"],
+            "hindi_voice": GOOGLE_VOICES["hi-IN"],
             "voices": GOOGLE_VOICES,
+            "configured": True,
+        }
+
+    if _is_macos_say_available():
+        return {
+            "provider": "macos_say",
+            "provider_label": "macOS Speech Synthesizer (en-GB & hi-IN)",
+            "english_voice": MACOS_SAY_VOICES["en-GB"],
+            "hindi_voice": MACOS_SAY_VOICES["hi-IN"],
+            "voices": MACOS_SAY_VOICES,
             "configured": True,
         }
 
     return {
         "provider": "browser_fallback",
-        "provider_label": "Browser Web Speech API Fallback (en-GB)",
+        "provider_label": "Browser Web Speech API Fallback (en-GB & hi-IN)",
         "english_voice": AZURE_VOICES["en-GB"],
+        "hindi_voice": AZURE_VOICES["hi-IN"],
         "voices": AZURE_VOICES,
         "configured": False,
     }
@@ -203,12 +231,50 @@ def _synthesize_google(ssml: str, lang: str, voice_name: str, speed: str, api_ke
     return base64.b64decode(data["audioContent"])
 
 
+def _synthesize_macos_say(text: str, voice_name: str, speed: str) -> bytes:
+    """
+    Synthesize UTF-8 text (including Devanagari Hindi) into AAC (.m4a) audio
+    using the native macOS speech synthesizer without altering the original text.
+    """
+    say_bin = shutil.which("say") or "/usr/bin/say"
+    rate_wpm = "130" if speed == "slow" else "168"
+    tmp_file = tempfile.NamedTemporaryFile(suffix=".m4a", delete=False)
+    tmp_path = tmp_file.name
+    tmp_file.close()
+
+    try:
+        subprocess.run(
+            [
+                say_bin,
+                "-v",
+                voice_name,
+                "-r",
+                rate_wpm,
+                "-o",
+                tmp_path,
+                "--data-format=aac",
+                text,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        return Path(tmp_path).read_bytes()
+    finally:
+        try:
+            Path(tmp_path).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def synthesize_speech(
     text: str, lang: str = "en-GB", speed: str = "normal"
 ) -> Tuple[bytes, dict]:
     """
-    Generate or return cached MP3 speech bytes using Azure AI Speech or Google Cloud TTS.
-    Raises RuntimeError with a clear message if no cloud key is configured or API fails.
+    Generate or return cached speech audio bytes using Azure AI Speech,
+    Google Cloud TTS, or native macOS Speech Synthesizer (en-GB & hi-IN).
+    Raises RuntimeError with a clear message if no TTS backend is available or synthesis fails.
     """
     clean_text = (text or "").strip()
     if not clean_text:
@@ -220,11 +286,13 @@ def synthesize_speech(
 
     if not info["configured"]:
         raise RuntimeError(
-            "Cloud TTS credentials are not configured on the backend."
+            "No backend TTS engine or cloud credentials are configured."
         )
 
     provider = info["provider"]
     voice_name = info["voices"].get(norm_lang, info["english_voice"])
+    ext = "m4a" if provider == "macos_say" else "mp3"
+    media_type = "audio/mp4" if provider == "macos_say" else "audio/mpeg"
     key = _cache_key(provider, voice_name, norm_lang, norm_speed, clean_text)
 
     # 1. Check in-memory cache
@@ -233,12 +301,13 @@ def synthesize_speech(
             "provider": provider,
             "voice": voice_name,
             "lang": norm_lang,
+            "media_type": media_type,
             "cached": "memory",
         }
 
     # 2. Check disk cache
     TTS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    cache_file = TTS_CACHE_DIR / f"{key}.mp3"
+    cache_file = TTS_CACHE_DIR / f"{key}.{ext}"
     if cache_file.exists():
         audio_bytes = cache_file.read_bytes()
         if len(MEMORY_AUDIO_CACHE) >= MAX_MEMORY_CACHE_ITEMS:
@@ -248,20 +317,21 @@ def synthesize_speech(
             "provider": provider,
             "voice": voice_name,
             "lang": norm_lang,
+            "media_type": media_type,
             "cached": "disk",
         }
 
-    # 3. Synthesize via configured neural provider
-    ssml = build_ssml(clean_text, norm_lang, norm_speed, voice_name)
-
+    # 3. Synthesize via configured backend engine
     try:
         if provider == "azure":
+            ssml = build_ssml(clean_text, norm_lang, norm_speed, voice_name)
             audio_bytes = _synthesize_azure(
                 ssml,
                 os.getenv("AZURE_SPEECH_KEY", "").strip(),
                 os.getenv("AZURE_SPEECH_REGION", "").strip(),
             )
-        else:
+        elif provider == "google":
+            ssml = build_ssml(clean_text, norm_lang, norm_speed, voice_name)
             audio_bytes = _synthesize_google(
                 ssml,
                 norm_lang,
@@ -269,6 +339,8 @@ def synthesize_speech(
                 norm_speed,
                 os.getenv("GOOGLE_TTS_API_KEY", "").strip(),
             )
+        else:
+            audio_bytes = _synthesize_macos_say(clean_text, voice_name, norm_speed)
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="ignore")
         raise RuntimeError(f"TTS provider error ({exc.code}): {body[:160]}") from exc
@@ -285,5 +357,6 @@ def synthesize_speech(
         "provider": provider,
         "voice": voice_name,
         "lang": norm_lang,
+        "media_type": media_type,
         "cached": "miss",
     }

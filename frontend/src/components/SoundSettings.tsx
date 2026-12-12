@@ -40,18 +40,22 @@ export function SoundSettings({
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-[var(--border-color)] bg-[var(--bg-subtle)] p-3.5">
         <div>
           <p className="text-xs font-black uppercase tracking-wider text-[var(--text-secondary)]">
-            British English Female Voice
+            Active Pronunciation Voices (en-GB &amp; hi-IN)
           </p>
           <p className="mt-0.5 text-sm font-extrabold text-[var(--text-primary)]">
             {ttsStatus
-              ? `${ttsStatus.provider_label} • ${ttsStatus.english_voice}`
+              ? `${ttsStatus.provider_label} • EN: ${ttsStatus.english_voice}${
+                  ttsStatus.hindi_voice || ttsStatus.voices?.["hi-IN"]
+                    ? ` • HI: ${ttsStatus.hindi_voice || ttsStatus.voices["hi-IN"]}`
+                    : ""
+                }`
               : "Loading voice engine..."}
           </p>
           {ttsStatus && !ttsStatus.configured && (
             <p className="mt-0.5 text-[11px] font-bold text-[var(--text-secondary)]">
-              Using browser en-GB fallback. Add{" "}
+              Using browser en-GB &amp; hi-IN fallback. Add{" "}
               <code className="rounded bg-black/10 px-1">AZURE_SPEECH_KEY</code>{" "}
-              &{" "}
+              &amp;{" "}
               <code className="rounded bg-black/10 px-1">
                 AZURE_SPEECH_REGION
               </code>{" "}
@@ -60,13 +64,22 @@ export function SoundSettings({
             </p>
           )}
         </div>
-        <SpeakerButton
-          text="I would like a cup of tea."
-          lang="en-GB"
-          spokenAudioEnabled={spokenAudio}
-          speechSpeed={speechSpeed}
-          label="Test en-GB"
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          <SpeakerButton
+            text="I would like a cup of tea."
+            lang="en-GB"
+            spokenAudioEnabled={spokenAudio}
+            speechSpeed={speechSpeed}
+            label="Test en-GB"
+          />
+          <SpeakerButton
+            text="आप कैसे हैं?"
+            lang="hi-IN"
+            spokenAudioEnabled={spokenAudio}
+            speechSpeed={speechSpeed}
+            label="Test hi-IN"
+          />
+        </div>
       </div>
 
       <label className="flex cursor-pointer items-center justify-between gap-4">
