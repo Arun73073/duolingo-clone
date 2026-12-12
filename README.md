@@ -8,11 +8,15 @@ It reproduces Duolingo's playful learning path, interactive lesson engine, backe
 
 ## Features Implemented
 
-### 1. Learning Path & Dashboard (`/`)
-- **Hindi Course** with 3 structured Units, 7 Skills, 14 Lessons, and 70 interactive Exercises (using Devanagari script).
-- **Winding Duolingo Skill Tree** with circular 3D nodes, SVG progress rings, and **Completed**, **Available (`START`)**, and **Locked** states.
-- **Unit Banners & Guidebooks** with quick grammar and vocabulary tips per unit.
-- **Top & Side Gamification HUD**: Active course flag, Streak counter, Gems, Hearts (with interactive refill modal), Total XP, and Daily XP Goal progress bar.
+### 1. Multi-Course Learning Path & Dashboard (`/`)
+- **3 Full Language Courses** stored in SQLite:
+  1. **Hindi** (`🇮🇳`, English → Hindi, default course using Devanagari script)
+  2. **Spanish** (`🇪🇸`, Spanish → English)
+  3. **French** (`🇫🇷`, French → English)
+- **720+ Seeded Exercises**: 6 themed Units per course (18 Units total), 4 Skills per Unit (72 Skills total), 2 Lessons per Skill (144 Lessons total), and 5 varied Exercises per Lesson (720 Exercises total).
+- **Winding Duolingo Skill Tree** with distinct unit color themes, unit completion indicators, Guidebook grammar tips, circular 3D nodes, SVG progress rings, gold crowns, pulsing `START` bubble, and **Completed / Available / Locked** states.
+- **Course Selector & Separate Progress**: Switching courses updates the learning path immediately while keeping per-course progress isolated and learner XP/streaks intact.
+- **Gamification HUD & Daily Quests**: Active course flag, Streak counter, Gems, Hearts (with interactive refill modal), Daily XP Goal progress bar, and 3 live Daily Quests backed by SQLite.
 
 ### 2. Interactive Lesson Engine (`/lesson/[id]`)
 All **5 mandatory exercise types** are included in every lesson:
@@ -34,9 +38,9 @@ All **5 mandatory exercise types** are included in every lesson:
 - **Achievements**: Automatically unlocks badges (`First Steps`, `XP Hunter`, `Wildfire`, `Dedicated Learner`, `Rising Scholar`, `Language Sage`) when thresholds are met.
 
 ### 4. Leaderboard (`/leaderboard`), Profile (`/profile`), Settings (`/settings`)
-- **Leaderboard**: Ranked learners sorted by XP with streak counts and highlighted current learner.
-- **Profile**: Display name, avatar badge, total XP, current & longest streaks, completed lessons/skills, 7-day activity bar chart, and achievements showcase.
-- **Settings**: Update display name, daily XP goal (`20`, `30`, `50`, `100 XP`), sound effects, and reminder toggles persisted in SQLite.
+- **Leaderboard**: Weekly Emerald League with **Top 3 Podium Cards**, rank badges, streak flames, and highlighted current learner.
+- **Profile**: Display name, avatar badge, total XP, current & longest streaks, completed lessons/skills, **7-Day Streak Calendar**, daily XP activity chart, per-course progress cards, and **7 Achievements** (including `Unit Master`).
+- **Settings**: Update display name, switch active language course, set daily XP goal (`20`, `30`, `50`, `100 XP`), toggle sound effects, animations, and reminder preferences persisted in SQLite.
 
 ---
 
