@@ -1,0 +1,204 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { AppShell } from "@/components/AppShell";
+import { getUserProfile, updateUserSettings } from "@/lib/api";
+import { UserProfile } from "@/lib/types";
+
+const XP_GOAL_OPTIONS = [
+  { xp: 20, label: "Casual", sub: "5 mins / day" },
+  { xp: 30, label: "Regular", sub: "10 mins / day" },
+  { xp: 50, label: "Serious", sub: "15 mins / day" },
+  { xp: 100, label: "Intense", sub: "25 mins / day" },
+];
+
+export default function SettingsPage() {
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [displayName, setDisplayName] = useState("");
+  const [dailyGoal, setDailyGoal] = useState(50);
+  const [soundEffects, setSoundEffects] = useState(true);
+  const [dailyReminder, setDailyReminder] = useState(true);
+
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [savedBanner, setSavedBanner] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    getUserProfile()
+      .then((prof) => {
+        setProfile(prof);
+        setDisplayName(prof.display_name);
+        setDailyGoal(prof.stats.daily_xp_goal);
+        setSoundEffects(prof.stats.sound_effects);
+        setDailyReminder(prof.stats.daily_reminder);
+      })
+      .catch((err) =>
+        setError(err instanceof Error ? err.message : "Failed to load settings")
+      )
+      .finally(() => setLoading(false));
+  }, []);
+
+  async function handleSave(e: React.FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    setError(null);
+    setSavedBanner(null);
+
+    try {
+      const updated = await updateUserSettings({
+        display_name: displayName.trim() || undefined,
+        daily_xp_goal: dailyGoal,
+        sound_effects: soundEffects,
+        daily_reminder: dailyReminder,
+      });
+      setProfile(updated);
+      setSavedBanner("Settings saved to your profile!");
+      setTimeout(() => setSavedBanner(null), 3000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save settings");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <AppShell profile={profile} onProfileUpdate={setProfile}>
+      <div className="mx-auto max-w-2xl">
+        <h1 className="text-2xl font-black text-[#3C3C3C]">Settings</h1>
+        <p className="mt-1 text-sm font-bold text-[#777777]">
+          Customize your daily XP goal, display name, and learning preferences.
+        </p>
+
+        {loading ? (
+          <div className="mt-6 space-y-4">
+            <div className="h-24 animate-pulse rounded-2xl bg-[#F0F0F0]" />
+            <div className="h-40 animate-pulse rounded-2xl bg-[#F0F0F0]" />
+          </div>
+        ) : (
+          <form onSubmit={handleSave} className="mt-6 space-y-6">
+            {savedBanner && (
+              <div className="animate-pop-in rounded-2xl border-2 border-[#A5ED6E] bg-[#D7FFB8] px-4 py-3 text-sm font-extrabold text-[#46A302]">
+                ✓ {savedBanner}
+              </div>
+            )}
+
+            {error && (
+              <div className="rounded-2xl border-2 border-[#FF4B4B] bg-[#FFDFE0] px-4 py-3 text-sm font-extrabold text-[#EA2B2B]">
+                {error}
+              </div>
+            )}
+
+            {/* Account Section */}
+            <div className="rounded-3xl border-2 border-[#E5E5E5] bg-white p-5">
+              <h2 className="text-base font-black text-[#3C3C3C]">Account</h2>
+              <div className="mt-4 space-y-4">
+                <div>
+                  <label className="block text-xs font-extrabold uppercase tracking-wider text-[#777777]">
+                    Display Name
+                  </label>
+                  <input
+                    type="text"
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    maxLength={40}
+                    className="mt-1.5 w-full rounded-2xl border-2 border-[#E5E5E5] bg-[#F7F7F7] px-4 py-3 text-base font-bold text-[#3C3C3C] outline-none focus:border-[#1CB0F6] focus:bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-extrabold uppercase tracking-wider text-[#777777]">
+                    Active Course
+                  </label>
+                  <div className="mt-1.5 flex items-center gap-2 rounded-2xl border-2 border-[#E5E5E5] bg-[#F7F7F7] px-4 py-3 text-sm font-extrabold text-[#777777]">
+                    <span className="text-lg">🇪🇸</span>
+                    <span>Spanish (from English)</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Daily XP Goal Section */}
+            <div className="rounded-3xl border-2 border-[#E5E5E5] bg-white p-5">
+              <h2 className="text-base font-black text-[#3C3C3C]">
+                Daily XP Goal
+              </h2>
+              <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                {XP_GOAL_OPTIONS.map((opt) => {
+                  const selected = dailyGoal === opt.xp;
+                  return (
+                    <button
+                      key={opt.xp}
+                      type="button"
+                      onClick={() => setDailyGoal(opt.xp)}
+                      className={`rounded-2xl border-2 border-b-4 p-3.5 text-left transition ${
+                        selected
+                          ? "border-[#1CB0F6] bg-[#DDF4FF] text-[#1899D6]"
+                          : "border-[#E5E5E5] bg-white text-[#3C3C3C] hover:bg-[#F7F7F7]"
+                      }`}
+                    >
+                      <p className="text-sm font-black">{opt.label}</p>
+                      <p className="text-xs font-extrabold">{opt.xp} XP</p>
+                      <p className="mt-1 text-[11px] font-bold opacity-75">
+                        {opt.sub}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Preferences Toggles */}
+            <div className="rounded-3xl border-2 border-[#E5E5E5] bg-white p-5">
+              <h2 className="text-base font-black text-[#3C3C3C]">
+                Preferences
+              </h2>
+              <div className="mt-4 space-y-4">
+                <label className="flex cursor-pointer items-center justify-between">
+                  <div>
+                    <p className="text-sm font-extrabold text-[#3C3C3C]">
+                      Sound Effects
+                    </p>
+                    <p className="text-xs font-bold text-[#777777]">
+                      Play gentle feedback chimes during lessons
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={soundEffects}
+                    onChange={(e) => setSoundEffects(e.target.checked)}
+                    className="h-5 w-5 accent-[#58CC02]"
+                  />
+                </label>
+
+                <label className="flex cursor-pointer items-center justify-between">
+                  <div>
+                    <p className="text-sm font-extrabold text-[#3C3C3C]">
+                      Daily Practice Reminders
+                    </p>
+                    <p className="text-xs font-bold text-[#777777]">
+                      Placeholder notification toggle for streak reminders
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={dailyReminder}
+                    onChange={(e) => setDailyReminder(e.target.checked)}
+                    className="h-5 w-5 accent-[#58CC02]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={saving}
+              className="w-full rounded-2xl border-2 border-[#46A302] border-b-4 bg-[#58CC02] py-3.5 text-sm font-extrabold uppercase tracking-wider text-white transition active:translate-y-[2px] active:border-b-2 disabled:opacity-60 sm:w-auto sm:px-10"
+            >
+              {saving ? "Saving..." : "Save Changes"}
+            </button>
+          </form>
+        )}
+      </div>
+    </AppShell>
+  );
+}
