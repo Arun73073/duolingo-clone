@@ -413,10 +413,11 @@ class DuolingoBackendTests(unittest.TestCase):
                             json={"text": text, "lang": req_lang, "speed": "normal"},
                         )
                         self.assertEqual(res.status_code, 200)
-                        self.assertEqual(res.headers.get("content-type"), "audio/mp4")
+                        self.assertEqual(res.headers.get("content-type"), "audio/wav")
                         self.assertEqual(res.headers.get("x-tts-provider"), "macos_say")
                         self.assertEqual(res.headers.get("x-tts-voice"), expected_voice)
-                        self.assertGreater(len(res.content), 1000)
+                        self.assertTrue(res.content.startswith(b"RIFF"))
+                        self.assertGreater(len(res.content), 10000)
 
                     # Replay must hit memory cache cleanly
                     mem_replay = self.client.post(

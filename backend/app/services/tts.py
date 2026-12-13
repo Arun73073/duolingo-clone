@@ -211,16 +211,15 @@ def _cache_key(provider: str, voice: str, lang: str, speed: str, text: str) -> s
 
 def _synthesize_macos_say(text: str, voice_name: str, speed: str) -> bytes:
     """
-    Synthesize UTF-8 text (including Devanagari Hindi) into playable AAC (.m4a) audio
+    Synthesize UTF-8 text (including Devanagari Hindi) into universal playable WAV audio
     using the free native macOS `say` speech engine without altering original text.
     """
     say_bin = shutil.which("say") or "/usr/bin/say"
     rate_wpm = "128" if speed == "slow" else "166"
-    tmp_file = tempfile.NamedTemporaryFile(suffix=".m4a", delete=False)
+    tmp_file = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
     tmp_path = tmp_file.name
     tmp_file.close()
 
-    # Use short bare voice name if needed (e.g. "Lekha (Hindi (India))" -> "Lekha" works, or full name)
     try:
         subprocess.run(
             [
@@ -231,7 +230,8 @@ def _synthesize_macos_say(text: str, voice_name: str, speed: str) -> bytes:
                 rate_wpm,
                 "-o",
                 tmp_path,
-                "--data-format=aac",
+                "--file-format=WAVE",
+                "--data-format=LEI16@22050",
                 text,
             ],
             check=True,
@@ -290,13 +290,13 @@ def synthesize_speech(
             "provider": provider,
             "voice": voice_name,
             "lang": norm_lang,
-            "media_type": "audio/mp4",
+            "media_type": "audio/wav",
             "cached": "memory",
         }
 
     # 2. Check disk cache
     TTS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    cache_file = TTS_CACHE_DIR / f"{key}.m4a"
+    cache_file = TTS_CACHE_DIR / f"{key}.wav"
     if cache_file.exists():
         audio_bytes = cache_file.read_bytes()
         if len(MEMORY_AUDIO_CACHE) >= MAX_MEMORY_CACHE_ITEMS:
@@ -306,7 +306,7 @@ def synthesize_speech(
             "provider": provider,
             "voice": voice_name,
             "lang": norm_lang,
-            "media_type": "audio/mp4",
+            "media_type": "audio/wav",
             "cached": "disk",
         }
 
@@ -329,6 +329,6 @@ def synthesize_speech(
         "provider": provider,
         "voice": voice_name,
         "lang": norm_lang,
-        "media_type": "audio/mp4",
+        "media_type": "audio/wav",
         "cached": "miss",
     }

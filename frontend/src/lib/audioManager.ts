@@ -707,6 +707,22 @@ async function speakViaFreeBackend(
   };
 }
 
+function shouldTryBrowserVoiceFirst(normLang: string): boolean {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+    return false;
+  }
+  const browserVoice = findBestBrowserVoice(normLang);
+  if (normLang === "en-GB") {
+    return browserVoice !== null || cloudTtsConfigured === false;
+  }
+  // On macOS Chrome, SpeechSynthesis often silently drops non-English voices like Lekha.
+  // When our free local macOS voice backend is available, use it for reliable audible hi-IN WAV playback.
+  if (cloudTtsConfigured !== false) {
+    return false;
+  }
+  return browserVoice !== null;
+}
+
 async function speakSingleSegment(
   cleanText: string,
   normLang: string,
@@ -731,17 +747,8 @@ async function speakSingleSegment(
     );
   }
 
-  // 1. Check browser SpeechSynthesis voices first
-  const browserVoice = findBestBrowserVoice(normLang);
-  const canTryBrowserFirst =
-    typeof window !== "undefined" &&
-    "speechSynthesis" in window &&
-    browserVoice !== null &&
-    (normLang === "en-GB" ||
-      browserVoice.localService ||
-      cloudTtsConfigured === false);
-
-  if (canTryBrowserFirst) {
+  // 1. Check browser SpeechSynthesis voices first when reliable for this locale
+  if (shouldTryBrowserVoiceFirst(normLang)) {
     if (!waitForEnd) {
       const syncRes = speakWithBrowserSync(
         cleanText,
@@ -921,16 +928,8 @@ export function speakText(
   }
 
   // 2. Check browser SpeechSynthesis voices first!
-  // If browser supports this locale locally, run immediately inside click gesture.
-  const browserVoice = findBestBrowserVoice(normLang);
-  if (
-    typeof window !== "undefined" &&
-    "speechSynthesis" in window &&
-    browserVoice !== null &&
-    (normLang === "en-GB" ||
-      browserVoice.localService ||
-      cloudTtsConfigured === false)
-  ) {
+  // If browser supports this locale reliably, run immediately inside click gesture.
+  if (shouldTryBrowserVoiceFirst(normLang)) {
     const syncRes = speakWithBrowserSync(
       cleanText,
       normLang,

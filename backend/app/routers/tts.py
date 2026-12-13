@@ -51,7 +51,7 @@ def generate_tts(payload: TtsRequest):
 
     return Response(
         content=audio_bytes,
-        media_type=meta.get("media_type", "audio/mp4"),
+        media_type=meta.get("media_type", "audio/wav"),
         headers={
             "Cache-Control": "public, max-age=86400",
             "X-TTS-Provider": meta["provider"],
