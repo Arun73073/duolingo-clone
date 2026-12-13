@@ -86,7 +86,12 @@ export default function LettersPage() {
 
   function handleTapLetter(item: LetterCard) {
     setActiveChar(item.char);
-    speakText(item.char, {
+    const devanagariWord = item.example.split("(")[0].trim();
+    const spokenSample =
+      langCode === "hi" && devanagariWord
+        ? `${item.char}। ${devanagariWord}`
+        : item.char;
+    speakText(spokenSample, {
       lang: speechLang,
       speed: profile?.stats.speech_speed,
       spokenAudioEnabled: profile?.stats.spoken_audio,

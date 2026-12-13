@@ -1,77 +1,70 @@
-import base64
 import hashlib
-import json
-import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Dict, Optional, Tuple
-from xml.sax.saxutils import escape
 
-# Cache generated audio files on disk so repeated phrases never synthesize twice
+# Cache synthesized audio clips on disk and in memory so replay is instant
 TTS_CACHE_DIR = Path(__file__).resolve().parent.parent.parent / "tts_cache"
 MEMORY_AUDIO_CACHE: Dict[str, bytes] = {}
 MAX_MEMORY_CACHE_ITEMS = 250
 
-# Voice configuration per language for Azure AI Speech, Google Cloud TTS, and macOS Say
-AZURE_VOICES = {
-    "en-GB": "en-GB-SoniaNeural",
-    "hi-IN": "hi-IN-SwaraNeural",
-    "es-ES": "es-ES-ElviraNeural",
-    "fr-FR": "fr-FR-DeniseNeural",
+# Preferred free local macOS voices by BCP-47 locale (checked dynamically via `say -v ?`)
+PREFERRED_MACOS_VOICES = {
+    "en-GB": [
+        "Serena",
+        "Kate",
+        "Shelley (English (UK))",
+        "Sandy (English (UK))",
+        "Flo (English (UK))",
+    ],
+    "hi-IN": [
+        "Lekha (Hindi (India))",
+        "Lekha",
+    ],
+    "es-ES": [
+        "Mónica (Spanish (Spain))",
+        "Mónica",
+        "Shelley (Spanish (Spain))",
+    ],
+    "fr-FR": [
+        "Amélie",
+        "Shelley (French (France))",
+        "Audrey",
+    ],
 }
 
-GOOGLE_VOICES = {
-    "en-GB": "en-GB-Neural2-A",
-    "hi-IN": "hi-IN-Neural2-A",
-    "es-ES": "es-ES-Neural2-A",
-    "fr-FR": "fr-FR-Neural2-A",
+INSTALL_INSTRUCTIONS = {
+    "hi-IN": (
+        "No Hindi (hi-IN) voice found in browser or OS. "
+        "To install one for free: macOS → System Settings → Accessibility → Spoken Content → "
+        "System Voice → Manage Voices → Download 'Lekha' (Hindi India); "
+        "Windows → Settings → Time & Language → Speech → Add Hindi (India)."
+    ),
+    "en-GB": (
+        "No British English (en-GB) voice found. Install a UK English speech voice in your OS "
+        "or browser settings."
+    ),
 }
 
-MACOS_SAY_VOICES = {
-    "en-GB": "Shelley (English (UK))",
-    "hi-IN": "Lekha",
-    "es-ES": "Mónica",
-    "fr-FR": "Shelley (French (France))",
-}
+_DISCOVERED_VOICES_CACHE: Optional[Dict[str, Optional[str]]] = None
 
-# Curated British English IPA pronunciation dictionary for tricky or commonly
-# mispronounced vocabulary — preserves exact displayed spelling in SSML.
-BRITISH_IPA_DICTIONARY = {
-    "schedule": "ˈʃɛdjuːl",
-    "tomato": "təˈmɑːtəʊ",
-    "water": "ˈwɔːtə",
-    "tea": "tiː",
-    "station": "ˈsteɪʃən",
-    "railway": "ˈreɪlweɪ",
-    "library": "ˈlaɪbrəri",
-    "wednesday": "ˈwɛnzdeɪ",
-    "comfortable": "ˈkʌmftəbl",
-    "pronunciation": "prəˌnʌnsiˈeɪʃən",
-    "queue": "kjuː",
-    "herb": "hɜːb",
-    "often": "ˈɒfən",
-    "neither": "ˈnaɪðə",
-    "either": "ˈaɪðə",
-    "vitamin": "ˈvɪtəmɪn",
-    "route": "ruːt",
-    "passport": "ˈpɑːspɔːt",
-    "breakfast": "ˈbrɛkfəst",
-    "restaurant": "ˈrɛstrɒnt",
-    "medicine": "ˈmɛdsɪn",
-    "congratulations": "kənˌɡrætʃʊˈleɪʃənz",
-    "nearest": "ˈnɪərɪst",
-}
+
+class TTSUnavailableError(RuntimeError):
+    """Structured error raised when no free local OS voice exists for a language."""
+
+    def __init__(self, code: str, message: str, install_hint: Optional[str] = None):
+        super().__init__(message)
+        self.code = code
+        self.install_hint = install_hint
 
 
 def normalize_speech_lang(lang: str) -> str:
-    """Normalize any language tag; all English defaults strictly to British English (en-GB)."""
-    cleaned = (lang or "en-GB").strip()
+    """Normalize any language tag; English defaults strictly to British English (en-GB)."""
+    cleaned = (lang or "en-GB").strip().replace("_", "-")
     lower = cleaned.lower()
     if lower.startswith("en"):
         return "en-GB"
@@ -88,97 +81,127 @@ def _is_macos_say_available() -> bool:
     return sys.platform == "darwin" and bool(shutil.which("say"))
 
 
+def _parse_say_voices_output(raw_output: str) -> Dict[str, Optional[str]]:
+    """
+    Parse `say -v '?'` output into the best genuine installed voice per locale.
+    Never assigns an English voice to Hindi or another target language.
+    """
+    available_by_locale: Dict[str, list[str]] = {
+        "en-GB": [],
+        "hi-IN": [],
+        "es-ES": [],
+        "fr-FR": [],
+    }
+    line_re = re.compile(r"^(.+?)\s+([a-z]{2}[_-][A-Z]{2})\s+#")
+
+    for line in raw_output.splitlines():
+        match = line_re.match(line.strip())
+        if not match:
+            continue
+        voice_name = match.group(1).strip()
+        locale = normalize_speech_lang(match.group(2))
+        raw_locale = match.group(2).replace("_", "-").lower()
+
+        if raw_locale.startswith("en") and raw_locale != "en-gb":
+            continue
+        if locale in available_by_locale and voice_name not in available_by_locale[locale]:
+            available_by_locale[locale].append(voice_name)
+
+    selected: Dict[str, Optional[str]] = {}
+    for locale, installed in available_by_locale.items():
+        if not installed:
+            selected[locale] = None
+            continue
+        preferred = PREFERRED_MACOS_VOICES.get(locale, [])
+        chosen = None
+        for pref in preferred:
+            for inst in installed:
+                if inst.lower() == pref.lower():
+                    chosen = inst
+                    break
+            if chosen:
+                break
+        if not chosen:
+            # Skip novelty voices if possible
+            novelty = ("eddy", "reed", "rocko", "grandma", "grandpa", "albert", "fred", "daniel", "jacques", "thomas")
+            non_novelty = [v for v in installed if not any(n in v.lower() for n in novelty)]
+            chosen = non_novelty[0] if non_novelty else installed[0]
+        selected[locale] = chosen
+
+    return selected
+
+
+def discover_macos_voices(force_refresh: bool = False) -> Dict[str, Optional[str]]:
+    """Inspect free local macOS `say` voices installed on this machine."""
+    global _DISCOVERED_VOICES_CACHE
+    if _DISCOVERED_VOICES_CACHE is not None and not force_refresh:
+        return _DISCOVERED_VOICES_CACHE
+
+    if not _is_macos_say_available():
+        _DISCOVERED_VOICES_CACHE = {
+            "en-GB": None,
+            "hi-IN": None,
+            "es-ES": None,
+            "fr-FR": None,
+        }
+        return _DISCOVERED_VOICES_CACHE
+
+    say_bin = shutil.which("say") or "/usr/bin/say"
+    try:
+        proc = subprocess.run(
+            [say_bin, "-v", "?"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        _DISCOVERED_VOICES_CACHE = _parse_say_voices_output(proc.stdout)
+    except Exception:
+        _DISCOVERED_VOICES_CACHE = {
+            "en-GB": "Shelley (English (UK))",
+            "hi-IN": "Lekha",
+            "es-ES": "Mónica",
+            "fr-FR": "Shelley (French (France))",
+        }
+    return _DISCOVERED_VOICES_CACHE
+
+
 def get_active_tts_info() -> dict:
-    """Inspect environment credentials and system TTS to report active voices."""
-    azure_key = os.getenv("AZURE_SPEECH_KEY", "").strip()
-    azure_region = os.getenv("AZURE_SPEECH_REGION", "").strip()
-    google_key = os.getenv("GOOGLE_TTS_API_KEY", "").strip()
+    """Report free local macOS TTS voices and browser Web Speech capability."""
+    has_macos = _is_macos_say_available()
+    voices = discover_macos_voices() if has_macos else {
+        "en-GB": None,
+        "hi-IN": None,
+        "es-ES": None,
+        "fr-FR": None,
+    }
+    hindi_voice = voices.get("hi-IN")
+    english_voice = voices.get("en-GB")
 
-    if azure_key and azure_region:
-        return {
-            "provider": "azure",
-            "provider_label": "Azure AI Speech (Neural)",
-            "english_voice": AZURE_VOICES["en-GB"],
-            "hindi_voice": AZURE_VOICES["hi-IN"],
-            "voices": AZURE_VOICES,
-            "configured": True,
-        }
-
-    if google_key:
-        return {
-            "provider": "google",
-            "provider_label": "Google Cloud Text-to-Speech (Neural2)",
-            "english_voice": GOOGLE_VOICES["en-GB"],
-            "hindi_voice": GOOGLE_VOICES["hi-IN"],
-            "voices": GOOGLE_VOICES,
-            "configured": True,
-        }
-
-    if _is_macos_say_available():
+    if has_macos and (hindi_voice or english_voice):
         return {
             "provider": "macos_say",
-            "provider_label": "macOS Speech Synthesizer (en-GB & hi-IN)",
-            "english_voice": MACOS_SAY_VOICES["en-GB"],
-            "hindi_voice": MACOS_SAY_VOICES["hi-IN"],
-            "voices": MACOS_SAY_VOICES,
+            "provider_label": "Free Browser Web Speech + Local macOS Voice (say)",
+            "english_voice": english_voice or "Browser en-GB",
+            "hindi_voice": hindi_voice,
+            "hindi_available": bool(hindi_voice),
+            "voices": {k: v for k, v in voices.items() if v},
             "configured": True,
+            "is_free": True,
+            "install_instructions": None if hindi_voice else INSTALL_INSTRUCTIONS["hi-IN"],
         }
 
     return {
-        "provider": "browser_fallback",
-        "provider_label": "Browser Web Speech API Fallback (en-GB & hi-IN)",
-        "english_voice": AZURE_VOICES["en-GB"],
-        "hindi_voice": AZURE_VOICES["hi-IN"],
-        "voices": AZURE_VOICES,
+        "provider": "browser_only",
+        "provider_label": "Free Browser Web Speech API",
+        "english_voice": "Browser en-GB",
+        "hindi_voice": None,
+        "hindi_available": False,
+        "voices": {},
         "configured": False,
+        "is_free": True,
+        "install_instructions": INSTALL_INSTRUCTIONS["hi-IN"],
     }
-
-
-def _apply_british_ipa_ssml(escaped_text: str) -> str:
-    """
-    Wrap difficult British vocabulary with SSML <phoneme alphabet="ipa"> tags
-    while keeping the exact visible words intact.
-    """
-    word_pattern = re.compile(
-        r"\b(" + "|".join(re.escape(w) for w in BRITISH_IPA_DICTIONARY.keys()) + r")\b",
-        flags=re.IGNORECASE,
-    )
-
-    def _replace(match: re.Match) -> str:
-        word = match.group(0)
-        ipa = BRITISH_IPA_DICTIONARY.get(word.lower())
-        if not ipa:
-            return word
-        return f'<phoneme alphabet="ipa" ph="{ipa}">{word}</phoneme>'
-
-    return word_pattern.sub(_replace, escaped_text)
-
-
-def build_ssml(text: str, lang: str, speed: str, voice_name: str) -> str:
-    """
-    Build clean SSML with natural punctuation pauses, learner-friendly rate,
-    and British English IPA guidance for tricky words.
-    """
-    norm_lang = normalize_speech_lang(lang)
-    escaped = escape(text.strip())
-
-    if norm_lang == "en-GB":
-        escaped = _apply_british_ipa_ssml(escaped)
-
-    # Add natural short pauses at commas and sentence boundaries (when followed by text)
-    escaped = re.sub(r",\s+", ', <break time="160ms"/>', escaped)
-    escaped = re.sub(r"([.?!।])\s+(?=\S)", r'\1 <break time="280ms"/>', escaped)
-
-    # Slightly unhurried tutor pace for normal, clear slow pace for learners
-    rate = "-28%" if speed == "slow" else "-6%"
-
-    return (
-        f'<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="{norm_lang}">'
-        f'<voice name="{voice_name}">'
-        f'<prosody rate="{rate}">{escaped}</prosody>'
-        f"</voice>"
-        f"</speak>"
-    )
 
 
 def _cache_key(provider: str, voice: str, lang: str, speed: str, text: str) -> str:
@@ -186,62 +209,18 @@ def _cache_key(provider: str, voice: str, lang: str, speed: str, text: str) -> s
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _synthesize_azure(ssml: str, api_key: str, region: str) -> bytes:
-    endpoint = f"https://{region}.tts.speech.microsoft.com/cognitiveservices/v1"
-    req = urllib.request.Request(
-        endpoint,
-        data=ssml.encode("utf-8"),
-        method="POST",
-        headers={
-            "Ocp-Apim-Subscription-Key": api_key,
-            "Content-Type": "application/ssml+xml",
-            "X-Microsoft-OutputFormat": "audio-24khz-96kbitrate-mono-mp3",
-            "User-Agent": "duolingo-clone-tts",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=12) as resp:
-        return resp.read()
-
-
-def _synthesize_google(ssml: str, lang: str, voice_name: str, speed: str, api_key: str) -> bytes:
-    endpoint = f"https://texttospeech.googleapis.com/v1/text:synthesize?key={api_key}"
-    payload = json.dumps(
-        {
-            "input": {"ssml": ssml},
-            "voice": {
-                "languageCode": lang,
-                "name": voice_name,
-                "ssmlGender": "FEMALE",
-            },
-            "audioConfig": {
-                "audioEncoding": "MP3",
-                "speakingRate": 0.72 if speed == "slow" else 0.94,
-            },
-        }
-    ).encode("utf-8")
-
-    req = urllib.request.Request(
-        endpoint,
-        data=payload,
-        method="POST",
-        headers={"Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(req, timeout=12) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    return base64.b64decode(data["audioContent"])
-
-
 def _synthesize_macos_say(text: str, voice_name: str, speed: str) -> bytes:
     """
-    Synthesize UTF-8 text (including Devanagari Hindi) into AAC (.m4a) audio
-    using the native macOS speech synthesizer without altering the original text.
+    Synthesize UTF-8 text (including Devanagari Hindi) into playable AAC (.m4a) audio
+    using the free native macOS `say` speech engine without altering original text.
     """
     say_bin = shutil.which("say") or "/usr/bin/say"
-    rate_wpm = "130" if speed == "slow" else "168"
+    rate_wpm = "128" if speed == "slow" else "166"
     tmp_file = tempfile.NamedTemporaryFile(suffix=".m4a", delete=False)
     tmp_path = tmp_file.name
     tmp_file.close()
 
+    # Use short bare voice name if needed (e.g. "Lekha (Hindi (India))" -> "Lekha" works, or full name)
     try:
         subprocess.run(
             [
@@ -272,27 +251,37 @@ def synthesize_speech(
     text: str, lang: str = "en-GB", speed: str = "normal"
 ) -> Tuple[bytes, dict]:
     """
-    Generate or return cached speech audio bytes using Azure AI Speech,
-    Google Cloud TTS, or native macOS Speech Synthesizer (en-GB & hi-IN).
-    Raises RuntimeError with a clear message if no TTS backend is available or synthesis fails.
+    Generate or return cached free audio bytes via local macOS `say` when a native
+    voice for that language is installed. Never substitutes an English voice for Hindi.
     """
     clean_text = (text or "").strip()
     if not clean_text:
         raise ValueError("Text for speech synthesis cannot be empty.")
 
     norm_lang = normalize_speech_lang(lang)
-    norm_speed = "slow" if speed == "slow" else "normal"
-    info = get_active_tts_info()
+    # Safety guard: Devanagari script ALWAYS enforces hi-IN (never an English voice)
+    if any("\u0900" <= ch <= "\u097F" for ch in clean_text):
+        norm_lang = "hi-IN"
 
-    if not info["configured"]:
-        raise RuntimeError(
-            "No backend TTS engine or cloud credentials are configured."
+    norm_speed = "slow" if speed == "slow" else "normal"
+
+    if not _is_macos_say_available():
+        raise TTSUnavailableError(
+            "VOICE_UNAVAILABLE",
+            f"No local backend voice available for {norm_lang}.",
+            INSTALL_INSTRUCTIONS.get(norm_lang, INSTALL_INSTRUCTIONS["hi-IN"]),
         )
 
-    provider = info["provider"]
-    voice_name = info["voices"].get(norm_lang, info["english_voice"])
-    ext = "m4a" if provider == "macos_say" else "mp3"
-    media_type = "audio/mp4" if provider == "macos_say" else "audio/mpeg"
+    voices = discover_macos_voices()
+    voice_name = voices.get(norm_lang)
+    if not voice_name:
+        raise TTSUnavailableError(
+            "VOICE_UNAVAILABLE",
+            f"No {norm_lang} voice is installed on this computer.",
+            INSTALL_INSTRUCTIONS.get(norm_lang, INSTALL_INSTRUCTIONS["hi-IN"]),
+        )
+
+    provider = "macos_say"
     key = _cache_key(provider, voice_name, norm_lang, norm_speed, clean_text)
 
     # 1. Check in-memory cache
@@ -301,13 +290,13 @@ def synthesize_speech(
             "provider": provider,
             "voice": voice_name,
             "lang": norm_lang,
-            "media_type": media_type,
+            "media_type": "audio/mp4",
             "cached": "memory",
         }
 
     # 2. Check disk cache
     TTS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    cache_file = TTS_CACHE_DIR / f"{key}.{ext}"
+    cache_file = TTS_CACHE_DIR / f"{key}.m4a"
     if cache_file.exists():
         audio_bytes = cache_file.read_bytes()
         if len(MEMORY_AUDIO_CACHE) >= MAX_MEMORY_CACHE_ITEMS:
@@ -317,37 +306,20 @@ def synthesize_speech(
             "provider": provider,
             "voice": voice_name,
             "lang": norm_lang,
-            "media_type": media_type,
+            "media_type": "audio/mp4",
             "cached": "disk",
         }
 
-    # 3. Synthesize via configured backend engine
+    # 3. Synthesize locally via free macOS `say`
     try:
-        if provider == "azure":
-            ssml = build_ssml(clean_text, norm_lang, norm_speed, voice_name)
-            audio_bytes = _synthesize_azure(
-                ssml,
-                os.getenv("AZURE_SPEECH_KEY", "").strip(),
-                os.getenv("AZURE_SPEECH_REGION", "").strip(),
-            )
-        elif provider == "google":
-            ssml = build_ssml(clean_text, norm_lang, norm_speed, voice_name)
-            audio_bytes = _synthesize_google(
-                ssml,
-                norm_lang,
-                voice_name,
-                norm_speed,
-                os.getenv("GOOGLE_TTS_API_KEY", "").strip(),
-            )
-        else:
-            audio_bytes = _synthesize_macos_say(clean_text, voice_name, norm_speed)
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="ignore")
-        raise RuntimeError(f"TTS provider error ({exc.code}): {body[:160]}") from exc
+        audio_bytes = _synthesize_macos_say(clean_text, voice_name, norm_speed)
     except Exception as exc:
-        raise RuntimeError(f"TTS synthesis failed: {exc}") from exc
+        raise TTSUnavailableError(
+            "TTS_SYNTHESIS_ERROR",
+            f"Local macOS voice synthesis failed ({type(exc).__name__}).",
+            INSTALL_INSTRUCTIONS.get(norm_lang),
+        ) from exc
 
-    # Persist to disk and memory cache
     cache_file.write_bytes(audio_bytes)
     if len(MEMORY_AUDIO_CACHE) >= MAX_MEMORY_CACHE_ITEMS:
         MEMORY_AUDIO_CACHE.pop(next(iter(MEMORY_AUDIO_CACHE)))
@@ -357,6 +329,6 @@ def synthesize_speech(
         "provider": provider,
         "voice": voice_name,
         "lang": norm_lang,
-        "media_type": media_type,
+        "media_type": "audio/mp4",
         "cached": "miss",
     }

@@ -66,6 +66,32 @@ def ensure_sqlite_columns(target_engine=engine) -> None:
                     "ALTER TABLE user_stats ADD COLUMN claimed_chests_json TEXT NOT NULL DEFAULT '[]'"
                 )
             )
+
+        ex_cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(exercises)")).fetchall()
+        }
+        if ex_cols:
+            if "prompt_lang" not in ex_cols:
+                conn.execute(text("ALTER TABLE exercises ADD COLUMN prompt_lang VARCHAR"))
+            if "question_lang" not in ex_cols:
+                conn.execute(
+                    text("ALTER TABLE exercises ADD COLUMN question_lang VARCHAR")
+                )
+            if "options_lang_json" not in ex_cols:
+                conn.execute(
+                    text("ALTER TABLE exercises ADD COLUMN options_lang_json TEXT")
+                )
+            if "correct_answer_lang" not in ex_cols:
+                conn.execute(
+                    text("ALTER TABLE exercises ADD COLUMN correct_answer_lang VARCHAR")
+                )
+            if "hint_lang" not in ex_cols:
+                conn.execute(text("ALTER TABLE exercises ADD COLUMN hint_lang VARCHAR"))
+            if "explanation_lang" not in ex_cols:
+                conn.execute(
+                    text("ALTER TABLE exercises ADD COLUMN explanation_lang VARCHAR")
+                )
         conn.commit()
 
 

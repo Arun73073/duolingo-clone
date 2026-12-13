@@ -15,7 +15,8 @@ from app.services.gamification import normalize_text
 from app.services.tts import (
     MEMORY_AUDIO_CACHE,
     _is_macos_say_available,
-    build_ssml,
+    _parse_say_voices_output,
+    discover_macos_voices,
     normalize_speech_lang,
 )
 
@@ -340,124 +341,164 @@ class DuolingoBackendTests(unittest.TestCase):
         self.assertEqual(db.query(UserSkillProgress).count(), 72)
         db.close()
 
-    def test_tts_british_ssml_and_endpoint_caching(self):
+    def test_free_tts_hindi_and_british_english(self):
         # All English variants normalize strictly to British English (en-GB)
         self.assertEqual(normalize_speech_lang("en-US"), "en-GB")
         self.assertEqual(normalize_speech_lang("en-GB"), "en-GB")
+        self.assertEqual(normalize_speech_lang("hi_IN"), "hi-IN")
         self.assertEqual(normalize_speech_lang("hi-IN"), "hi-IN")
         self.assertEqual(normalize_speech_lang("es-ES"), "es-ES")
         self.assertEqual(normalize_speech_lang("fr-FR"), "fr-FR")
 
-        # Verify SSML keeps exact displayed words and adds British IPA + pauses
-        ssml = build_ssml(
-            "Where is the nearest railway station? I will check my schedule on Wednesday.",
-            "en-GB",
-            "normal",
-            "en-GB-SoniaNeural",
+        # Voice parser selects genuine female British & Indian Hindi voices and never maps English to Hindi
+        parsed = _parse_say_voices_output(
+            "Daniel              en_GB    # Hello! My name is Daniel.\n"
+            "Shelley (English (UK)) en_GB    # Hello! My name is Shelley.\n"
+            "Lekha (Hindi (India)) hi_IN    # नमस्ते, मेरा नाम लेखा है।\n"
+            "Samantha            en_US    # Hello! My name is Samantha.\n"
         )
-        self.assertIn('xml:lang="en-GB"', ssml)
-        self.assertIn("en-GB-SoniaNeural", ssml)
-        self.assertIn('<phoneme alphabet="ipa" ph="ˈʃɛdjuːl">schedule</phoneme>', ssml)
-        self.assertIn('<phoneme alphabet="ipa" ph="ˈwɛnzdeɪ">Wednesday</phoneme>', ssml)
-        self.assertIn('<break time="280ms"/>', ssml)
+        self.assertEqual(parsed["en-GB"], "Shelley (English (UK))")
+        self.assertEqual(parsed["hi-IN"], "Lekha (Hindi (India))")
 
-        # Without cloud keys OR macOS say available, /api/tts/status reports browser fallback and /api/tts returns 503 cleanly
-        with patch.dict(os.environ, {}, clear=False), patch(
-            "app.services.tts._is_macos_say_available", return_value=False
-        ):
-            os.environ.pop("AZURE_SPEECH_KEY", None)
-            os.environ.pop("AZURE_SPEECH_REGION", None)
-            os.environ.pop("GOOGLE_TTS_API_KEY", None)
+        no_hindi_parsed = _parse_say_voices_output(
+            "Shelley (English (UK)) en_GB    # Hello! My name is Shelley.\n"
+        )
+        self.assertIsNone(no_hindi_parsed["hi-IN"])
+
+        # When OS lacks Hindi voices, endpoint returns 503 with clear install instructions (never English fallback)
+        with patch("app.services.tts._is_macos_say_available", return_value=False):
             status_res = self.client.get("/api/tts/status")
             self.assertEqual(status_res.status_code, 200)
-            self.assertFalse(status_res.json()["configured"])
-            self.assertEqual(status_res.json()["english_voice"], "en-GB-SoniaNeural")
-            self.assertEqual(status_res.json()["hindi_voice"], "hi-IN-SwaraNeural")
+            status_json = status_res.json()
+            self.assertTrue(status_json["is_free"])
+            self.assertFalse(status_json["configured"])
+            self.assertFalse(status_json["hindi_available"])
+            self.assertIn("System Settings", status_json["install_instructions"])
 
             unavail = self.client.post(
-                "/api/tts", json={"text": "Hello.", "lang": "en-GB", "speed": "normal"}
+                "/api/tts", json={"text": "नमस्ते।", "lang": "hi-IN", "speed": "normal"}
             )
             self.assertEqual(unavail.status_code, 503)
-
-        # On macOS without cloud keys, native say synthesizer serves real en-GB & hi-IN audio
-        if _is_macos_say_available():
-            MEMORY_AUDIO_CACHE.clear()
-            with patch.dict(os.environ, {}, clear=False):
-                os.environ.pop("AZURE_SPEECH_KEY", None)
-                os.environ.pop("AZURE_SPEECH_REGION", None)
-                os.environ.pop("GOOGLE_TTS_API_KEY", None)
-                macos_status = self.client.get("/api/tts/status")
-                self.assertEqual(macos_status.status_code, 200)
-                self.assertTrue(macos_status.json()["configured"])
-                self.assertEqual(macos_status.json()["provider"], "macos_say")
-                self.assertEqual(
-                    macos_status.json()["english_voice"], "Shelley (English (UK))"
-                )
-                self.assertEqual(macos_status.json()["hindi_voice"], "Lekha")
-
-                macos_phrases = [
-                    ("Hello.", "en-GB", "Shelley (English (UK))"),
-                    ("How are you?", "en-GB", "Shelley (English (UK))"),
-                    ("नमस्ते।", "hi-IN", "Lekha"),
-                    ("आप कैसे हैं?", "hi-IN", "Lekha"),
-                ]
-                for text, lang, expected_voice in macos_phrases:
-                    res = self.client.post(
-                        "/api/tts", json={"text": text, "lang": lang, "speed": "normal"}
-                    )
-                    self.assertEqual(res.status_code, 200)
-                    self.assertEqual(res.headers.get("content-type"), "audio/mp4")
-                    self.assertEqual(res.headers.get("x-tts-provider"), "macos_say")
-                    self.assertEqual(res.headers.get("x-tts-voice"), expected_voice)
-                    self.assertGreater(len(res.content), 1000)
-
-                replay_hi = self.client.post(
-                    "/api/tts",
-                    json={"text": "नमस्ते।", "lang": "hi-IN", "speed": "normal"},
-                )
-                self.assertEqual(replay_hi.status_code, 200)
-                self.assertEqual(replay_hi.headers.get("x-tts-cache"), "memory")
-
-        # With Azure credentials configured (mocking network), test all phrases + caching
-        MEMORY_AUDIO_CACHE.clear()
-        with patch.dict(
-            os.environ,
-            {"AZURE_SPEECH_KEY": "test-key", "AZURE_SPEECH_REGION": "uksouth"},
-        ), patch("app.services.tts._synthesize_azure", return_value=b"ID3-MP3-TEST") as mock_az:
-            phrases = [
-                ("Hello.", "en-GB", "en-GB-SoniaNeural"),
-                ("How are you?", "en-GB", "en-GB-SoniaNeural"),
-                ("Good morning.", "en-GB", "en-GB-SoniaNeural"),
-                ("Thank you.", "en-GB", "en-GB-SoniaNeural"),
-                ("I would like a cup of tea.", "en-GB", "en-GB-SoniaNeural"),
-                ("Where is the nearest railway station?", "en-GB", "en-GB-SoniaNeural"),
-                ("नमस्ते", "hi-IN", "hi-IN-SwaraNeural"),
-                ("Hola", "es-ES", "es-ES-ElviraNeural"),
-                ("Bonjour", "fr-FR", "fr-FR-DeniseNeural"),
-            ]
-            for text, lang, expected_voice in phrases:
-                res = self.client.post(
-                    "/api/tts", json={"text": text, "lang": lang, "speed": "normal"}
-                )
-                self.assertEqual(res.status_code, 200)
-                self.assertEqual(res.headers.get("content-type"), "audio/mpeg")
-                self.assertEqual(res.headers.get("x-tts-voice"), expected_voice)
-                self.assertEqual(res.content, b"ID3-MP3-TEST")
-
-            calls_after_first_pass = mock_az.call_count
-
-            # Replay same British phrase -> must hit cache without calling Azure again
-            replay = self.client.post(
-                "/api/tts",
-                json={
-                    "text": "I would like a cup of tea.",
-                    "lang": "en-GB",
-                    "speed": "normal",
-                },
+            self.assertEqual(unavail.json()["detail"]["code"], "VOICE_UNAVAILABLE")
+            self.assertIn(
+                "System Settings", unavail.json()["detail"]["install_instructions"]
             )
-            self.assertEqual(replay.status_code, 200)
-            self.assertEqual(replay.headers.get("x-tts-cache"), "memory")
-            self.assertEqual(mock_az.call_count, calls_after_first_pass)
+
+        # On macOS, verify genuine free local synthesis (en-GB & hi-IN) + caching + Devanagari guard
+        if _is_macos_say_available():
+            from pathlib import Path
+
+            MEMORY_AUDIO_CACHE.clear()
+            voices = discover_macos_voices(force_refresh=True)
+            self.assertIsNotNone(voices["en-GB"])
+            self.assertIsNotNone(voices["hi-IN"])
+
+            with tempfile.TemporaryDirectory() as tmp_cache:
+                tmp_dir = Path(tmp_cache)
+                with patch("app.services.tts.TTS_CACHE_DIR", tmp_dir):
+                    status_live = self.client.get("/api/tts/status").json()
+                    self.assertTrue(status_live["configured"])
+                    self.assertTrue(status_live["is_free"])
+                    self.assertEqual(status_live["provider"], "macos_say")
+                    self.assertTrue(status_live["hindi_available"])
+
+                    phrases = [
+                        ("Hello. How are you?", "en-GB", voices["en-GB"]),
+                        ("नमस्ते। आप कैसे हैं?", "hi-IN", voices["hi-IN"]),
+                        ("शुभ रात्रि, दोस्त!", "en-GB", voices["hi-IN"]),
+                    ]
+                    for text, req_lang, expected_voice in phrases:
+                        res = self.client.post(
+                            "/api/tts",
+                            json={"text": text, "lang": req_lang, "speed": "normal"},
+                        )
+                        self.assertEqual(res.status_code, 200)
+                        self.assertEqual(res.headers.get("content-type"), "audio/mp4")
+                        self.assertEqual(res.headers.get("x-tts-provider"), "macos_say")
+                        self.assertEqual(res.headers.get("x-tts-voice"), expected_voice)
+                        self.assertGreater(len(res.content), 1000)
+
+                    # Replay must hit memory cache cleanly
+                    mem_replay = self.client.post(
+                        "/api/tts",
+                        json={"text": "नमस्ते। आप कैसे हैं?", "lang": "hi-IN", "speed": "normal"},
+                    )
+                    self.assertEqual(mem_replay.status_code, 200)
+                    self.assertEqual(mem_replay.headers.get("x-tts-cache"), "memory")
+
+                    # Clear memory cache -> must hit disk cache cleanly
+                    MEMORY_AUDIO_CACHE.clear()
+                    disk_replay = self.client.post(
+                        "/api/tts",
+                        json={"text": "नमस्ते। आप कैसे हैं?", "lang": "hi-IN", "speed": "normal"},
+                    )
+                    self.assertEqual(disk_replay.status_code, 200)
+                    self.assertEqual(disk_replay.headers.get("x-tts-cache"), "disk")
+
+    def test_universal_database_language_metadata_and_future_content(self):
+        import json
+        from app.models import Exercise, Lesson
+        from app.services.language import has_devanagari
+
+        db = self.TestingSessionLocal()
+        all_exercises = db.query(Exercise).all()
+        self.assertEqual(len(all_exercises), 720)
+
+        # Verify every single seeded exercise across ALL courses/units/lessons has explicit valid metadata
+        for ex in all_exercises:
+            self.assertEqual(ex.prompt_lang, "en-GB")
+            self.assertIn(ex.question_lang, ("en-GB", "hi-IN", "es-ES", "fr-FR"))
+            self.assertIn(ex.correct_answer_lang, ("en-GB", "hi-IN", "es-ES", "fr-FR"))
+
+            if has_devanagari(ex.question_text):
+                self.assertEqual(ex.question_lang, "hi-IN")
+            if ex.exercise_type != "match_pairs" and has_devanagari(ex.correct_answer):
+                self.assertEqual(ex.correct_answer_lang, "hi-IN")
+
+            if ex.options_json:
+                opts = json.loads(ex.options_json)
+                opt_langs = json.loads(ex.options_lang_json)
+                if ex.exercise_type == "match_pairs":
+                    self.assertEqual(len(opt_langs["left"]), len(opts["left"]))
+                    self.assertEqual(len(opt_langs["right"]), len(opts["right"]))
+                    for item, item_lang in zip(opts["left"], opt_langs["left"]):
+                        if has_devanagari(item):
+                            self.assertEqual(item_lang, "hi-IN")
+                else:
+                    self.assertEqual(len(opt_langs), len(opts))
+                    for opt, opt_lang in zip(opts, opt_langs):
+                        if has_devanagari(opt):
+                            self.assertEqual(opt_lang, "hi-IN")
+
+        # Insert brand-new unannotated Hindi exercise into DB without hardcoding -> must resolve dynamically
+        lesson_id = db.query(Lesson).first().id
+        new_ex = Exercise(
+            lesson_id=lesson_id,
+            exercise_type="multiple_choice",
+            prompt="Select the correct meaning",
+            question_text="पुस्तकालय",
+            options_json=json.dumps(["Library", "Hospital", "Station", "Market"]),
+            correct_answer="Library",
+            hint="A quiet place with books",
+            explanation="'पुस्तकालय' means 'Library'.",
+            order_index=99,
+        )
+        db.add(new_ex)
+        db.commit()
+        db.refresh(new_ex)
+
+        start_res = self.client.post(f"/api/lessons/{lesson_id}/start")
+        self.assertEqual(start_res.status_code, 200)
+        payload = start_res.json()
+        self.assertEqual(payload["course_language_code"], "hi")
+        self.assertEqual(payload["target_locale"], "hi-IN")
+        added_ex_json = next(e for e in payload["exercises"] if e["id"] == new_ex.id)
+        self.assertEqual(added_ex_json["prompt_lang"], "en-GB")
+        self.assertEqual(added_ex_json["question_lang"], "hi-IN")
+        self.assertEqual(
+            added_ex_json["options_lang"], ["en-GB", "en-GB", "en-GB", "en-GB"]
+        )
+        db.close()
 
 
 if __name__ == "__main__":

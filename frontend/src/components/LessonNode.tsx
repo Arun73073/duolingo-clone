@@ -1,6 +1,7 @@
 "use client";
 
 import { SkillPath } from "@/lib/types";
+import { SpeakerButton } from "./SpeakerButton";
 
 interface LessonNodeProps {
   skill: SkillPath;
@@ -12,6 +13,8 @@ interface LessonNodeProps {
   isCurrentActive: boolean;
   isSelected: boolean;
   animationsEnabled: boolean;
+  spokenAudioEnabled?: boolean;
+  speechSpeed?: "normal" | "slow";
   onToggleSelect: () => void;
   onStartLesson: (lessonId: number | null) => void;
 }
@@ -36,6 +39,8 @@ export function LessonNode({
   isCurrentActive,
   isSelected,
   animationsEnabled,
+  spokenAudioEnabled,
+  speechSpeed,
   onToggleSelect,
   onStartLesson,
 }: LessonNodeProps) {
@@ -157,9 +162,18 @@ export function LessonNode({
         >
           <div className="flex items-start justify-between gap-2">
             <div>
-              <h3 className="text-lg font-black text-[var(--text-primary)]">
-                {skill.icon} {skill.title}
-              </h3>
+              <div className="flex items-center gap-2">
+                <h3 className="text-lg font-black text-[var(--text-primary)]">
+                  {skill.icon} {skill.title}
+                </h3>
+                <SpeakerButton
+                  text={`${skill.title}. ${skill.description || ""}`}
+                  lang="en-GB"
+                  spokenAudioEnabled={spokenAudioEnabled}
+                  speechSpeed={speechSpeed}
+                  size="sm"
+                />
+              </div>
               <p className="mt-0.5 text-xs font-bold text-[var(--text-secondary)]">
                 {skill.description}
               </p>

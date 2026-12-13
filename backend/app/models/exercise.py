@@ -25,4 +25,12 @@ class Exercise(Base):
     explanation = Column(String, nullable=True)
     order_index = Column(Integer, nullable=False)
 
+    # Explicit BCP-47 speech language metadata per text field
+    prompt_lang = Column(String, nullable=True)
+    question_lang = Column(String, nullable=True)
+    options_lang_json = Column(Text, nullable=True)
+    correct_answer_lang = Column(String, nullable=True)
+    hint_lang = Column(String, nullable=True)
+    explanation_lang = Column(String, nullable=True)
+
     lesson = relationship("Lesson", back_populates="exercises")

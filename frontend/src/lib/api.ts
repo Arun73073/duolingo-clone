@@ -108,9 +108,12 @@ export interface TtsStatusResponse {
   provider: string;
   provider_label: string;
   english_voice: string;
-  hindi_voice?: string;
+  hindi_voice: string | null;
+  hindi_available?: boolean;
   voices: Record<string, string>;
   configured: boolean;
+  is_free?: boolean;
+  install_instructions?: string | null;
 }
 
 export function getTtsStatus(): Promise<TtsStatusResponse> {

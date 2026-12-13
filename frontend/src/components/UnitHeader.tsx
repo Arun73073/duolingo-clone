@@ -49,7 +49,16 @@ export function UnitHeader({
                 : `${unit.completed_skills}/${unit.total_skills} Skills`}
             </span>
           </div>
-          <h2 className="mt-1 text-xl font-black sm:text-2xl">{unit.title}</h2>
+          <div className="flex items-center gap-2">
+            <h2 className="mt-1 text-xl font-black sm:text-2xl">{unit.title}</h2>
+            <SpeakerButton
+              text={`${unit.title}. ${unit.description}`}
+              lang="en-GB"
+              spokenAudioEnabled={spokenAudioEnabled}
+              speechSpeed={speechSpeed}
+              size="sm"
+            />
+          </div>
         </div>
 
         <button
@@ -80,8 +89,9 @@ export function UnitHeader({
                   {skill.guidebook_tips || skill.description}
                 </p>
                 <SpeakerButton
-                  text={skill.guidebook_tips || skill.title}
-                  lang={mapSpeechCode(courseLangCode)}
+                  text={skill.guidebook_tips || `${skill.title}: ${skill.description || ""}`}
+                  lang="en-GB"
+                  mixedTargetLang={mapSpeechCode(courseLangCode)}
                   spokenAudioEnabled={spokenAudioEnabled}
                   speechSpeed={speechSpeed}
                   size="sm"

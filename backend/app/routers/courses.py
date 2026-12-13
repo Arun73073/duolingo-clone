@@ -12,6 +12,7 @@ from app.schemas import (
     UnitPathSchema,
 )
 from app.services import get_current_user
+from app.services.language import course_code_to_locale
 
 router = APIRouter(prefix="/api", tags=["Courses & Learning Path"])
 
@@ -55,6 +56,8 @@ def build_course_summaries(db: Session, user: User) -> List[CourseSchema]:
                 title=course.title,
                 language_code=course.language_code,
                 from_language=course.from_language,
+                source_locale="en-GB",
+                target_locale=course_code_to_locale(course.language_code),
                 flag_emoji=course.flag_emoji,
                 description=course.description,
                 completed_skills=completed_skills,
@@ -206,6 +209,8 @@ def get_learning_path(
             title=course.title,
             language_code=course.language_code,
             from_language=course.from_language,
+            source_locale="en-GB",
+            target_locale=course_code_to_locale(course.language_code),
             flag_emoji=course.flag_emoji,
             description=course.description,
             completed_skills=course_completed_skills,

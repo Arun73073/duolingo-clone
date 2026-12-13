@@ -1,3 +1,4 @@
+import json
 from datetime import date, timedelta
 from sqlalchemy.orm import Session
 
@@ -16,6 +17,11 @@ from app.models import (
     UserStats,
 )
 from app.seed_data import ALL_COURSES
+from app.services.language import (
+    backfill_exercise_language_metadata,
+    compute_exercise_language_metadata,
+    course_code_to_locale,
+)
 
 ACHIEVEMENTS_CATALOG = [
     {
@@ -293,6 +299,20 @@ def _seed_single_course(db: Session, course_spec: dict, main_user: User) -> Cour
                 db.flush()
 
                 for ex_idx, ex_data in enumerate(lesson_data["exercises"], start=1):
+                    target_locale = course_code_to_locale(course_spec["language_code"])
+                    parsed_options = (
+                        json.loads(ex_data["options_json"])
+                        if ex_data["options_json"]
+                        else None
+                    )
+                    lang_meta = compute_exercise_language_metadata(
+                        ex_data["exercise_type"],
+                        ex_data["prompt"],
+                        ex_data["question_text"],
+                        parsed_options,
+                        ex_data["correct_answer"],
+                        target_locale,
+                    )
                     exercise = Exercise(
                         lesson_id=lesson.id,
                         exercise_type=ex_data["exercise_type"],
@@ -304,6 +324,18 @@ def _seed_single_course(db: Session, course_spec: dict, main_user: User) -> Cour
                         hint=ex_data["hint"],
                         explanation=ex_data["explanation"],
                         order_index=ex_idx,
+                        prompt_lang=ex_data.get("prompt_lang")
+                        or lang_meta["prompt_lang"],
+                        question_lang=ex_data.get("question_lang")
+                        or lang_meta["question_lang"],
+                        options_lang_json=ex_data.get("options_lang_json")
+                        or lang_meta["options_lang_json"],
+                        correct_answer_lang=ex_data.get("correct_answer_lang")
+                        or lang_meta["correct_answer_lang"],
+                        hint_lang=ex_data.get("hint_lang")
+                        or lang_meta["hint_lang"],
+                        explanation_lang=ex_data.get("explanation_lang")
+                        or lang_meta["explanation_lang"],
                     )
                     db.add(exercise)
 
@@ -355,6 +387,7 @@ def seed_database(db: Session) -> None:
 
     if already_upgraded:
         _ensure_achievements(db)
+        backfill_exercise_language_metadata(db)
         main_user = db.query(User).filter(User.username == "arun").first()
         if main_user and main_user.stats and main_user.stats.active_course_id is None:
             main_user.stats.active_course_id = hindi_course.id

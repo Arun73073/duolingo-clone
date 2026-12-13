@@ -43,6 +43,8 @@ class CourseSchema(BaseModel):
     title: str
     language_code: str
     from_language: str
+    source_locale: str = "en-GB"
+    target_locale: str = "hi-IN"
     flag_emoji: str
     description: Optional[str] = None
     completed_skills: int = 0

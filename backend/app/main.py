@@ -1,10 +1,12 @@
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-load_dotenv()
+BACKEND_ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
+load_dotenv(dotenv_path=BACKEND_ENV_PATH)
 
 import app.models  # noqa: F401 - ensures all SQLAlchemy models are registered
 from app.database import Base, SessionLocal, engine, ensure_sqlite_columns

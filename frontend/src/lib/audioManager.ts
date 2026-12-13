@@ -32,13 +32,19 @@ let speechRequestSeq = 0;
 let pendingSpeechTimer: ReturnType<typeof setTimeout> | null = null;
 let cachedVoices: SpeechSynthesisVoice[] = [];
 let cloudTtsConfigured: boolean | null = null;
-let cloudEnglishVoiceName = "en-GB-SoniaNeural";
+let cloudEnglishVoiceName = "Shelley (English (UK))";
 let cloudVoicesByLang: Record<string, string> = {
-  "en-GB": "en-GB-SoniaNeural",
-  "hi-IN": "hi-IN-SwaraNeural",
-  "es-ES": "es-ES-ElviraNeural",
-  "fr-FR": "fr-FR-DeniseNeural",
+  "en-GB": "Shelley (English (UK))",
+  "hi-IN": "Lekha (Hindi (India))",
+  "es-ES": "Mónica (Spanish (Spain))",
+  "fr-FR": "Amélie",
 };
+let backendInstallInstructions: string | null = null;
+
+export const DEFAULT_HINDI_INSTALL_INSTRUCTIONS =
+  "No Hindi (hi-IN) voice found in this browser or OS. To install one free: " +
+  "macOS → System Settings → Accessibility → Spoken Content → System Voice → Manage Voices → Download 'Lekha' (Hindi India); " +
+  "Windows → Settings → Time & Language → Speech → Add Hindi (India).";
 
 // Warm up browser speech synthesis voices as soon as module loads on client
 if (typeof window !== "undefined" && "speechSynthesis" in window) {
@@ -58,7 +64,12 @@ export async function refreshCloudTtsStatus(): Promise<{
   configured: boolean;
   providerLabel: string;
   englishVoice: string;
+  hindiVoice: string | null;
+  hindiAvailable: boolean;
+  installInstructions: string | null;
 }> {
+  const browserHindi = getBestBrowserVoiceName("hi-IN");
+  const browserEnglish = getBestBrowserVoiceName("en-GB");
   try {
     const resp = await fetch(`${API_BASE_URL}/api/tts/status`, {
       cache: "no-store",
@@ -66,14 +77,22 @@ export async function refreshCloudTtsStatus(): Promise<{
     if (resp.ok) {
       const data = await resp.json();
       cloudTtsConfigured = Boolean(data.configured);
-      cloudEnglishVoiceName = data.english_voice || "en-GB-SoniaNeural";
+      cloudEnglishVoiceName =
+        data.english_voice || browserEnglish || "en-GB";
       if (data.voices && typeof data.voices === "object") {
         cloudVoicesByLang = data.voices;
       }
+      backendInstallInstructions = data.install_instructions || null;
       return {
         configured: cloudTtsConfigured,
-        providerLabel: data.provider_label || "Neural TTS",
-        englishVoice: cloudEnglishVoiceName,
+        providerLabel: data.provider_label || "Free Web Speech + Local macOS Voice",
+        englishVoice: browserEnglish || cloudEnglishVoiceName,
+        hindiVoice: browserHindi || data.hindi_voice || null,
+        hindiAvailable: Boolean(browserHindi || data.hindi_available),
+        installInstructions:
+          browserHindi || data.hindi_available
+            ? null
+            : data.install_instructions || DEFAULT_HINDI_INSTALL_INSTRUCTIONS,
       };
     }
   } catch {
@@ -82,8 +101,11 @@ export async function refreshCloudTtsStatus(): Promise<{
   cloudTtsConfigured = false;
   return {
     configured: false,
-    providerLabel: "Browser Web Speech API (en-GB)",
-    englishVoice: getBestBrowserVoiceName("en-GB") || "Browser en-GB",
+    providerLabel: "Free Browser Web Speech API",
+    englishVoice: browserEnglish || "en-GB",
+    hindiVoice: browserHindi,
+    hindiAvailable: Boolean(browserHindi),
+    installInstructions: browserHindi ? null : DEFAULT_HINDI_INSTALL_INSTRUCTIONS,
   };
 }
 
@@ -183,12 +205,76 @@ export function formatBlankForSpeech(
 export function detectOptionSpeechLang(
   optionText: string,
   questionLang: string,
-  targetCourseLang: string
+  targetCourseLang: string,
+  explicitOptionLang?: string
 ): string {
   if (/[\u0900-\u097F]/.test(optionText)) {
     return "hi-IN";
   }
+  if (explicitOptionLang) {
+    return normalizeSpeechLang(explicitOptionLang);
+  }
   return questionLang === "en-GB" ? targetCourseLang : "en-GB";
+}
+
+export function resolveSpeechLang(
+  text: string,
+  explicitLang?: string | null,
+  fallbackLang = "en-GB"
+): string {
+  if (/[\u0900-\u097F]/.test(text)) {
+    return "hi-IN";
+  }
+  if (explicitLang) {
+    return normalizeSpeechLang(explicitLang);
+  }
+  return normalizeSpeechLang(fallbackLang);
+}
+
+export interface SpeechSegment {
+  text: string;
+  lang: string;
+}
+
+/**
+ * Split mixed-script prose (e.g. English explanations quoting Hindi Devanagari words)
+ * into clean sequential segments so each phrase is pronounced by its native voice.
+ */
+export function splitMixedTextSegments(
+  text: string,
+  baseLang = "en-GB"
+): SpeechSegment[] {
+  const hasHindi = /[\u0900-\u097F]/.test(text);
+  const hasLatin = /[A-Za-z]/.test(text);
+  if (!hasHindi || !hasLatin) {
+    return [
+      {
+        text: text.trim(),
+        lang: hasHindi ? "hi-IN" : normalizeSpeechLang(baseLang),
+      },
+    ];
+  }
+
+  // Match contiguous Devanagari runs vs non-Devanagari runs
+  const regex =
+    /([\u0900-\u097F][\u0900-\u097F\s।,?!]*[\u0900-\u097F।?!]|[\u0900-\u097F])/g;
+  const rawParts = text.split(regex);
+  const segments: SpeechSegment[] = [];
+
+  for (const part of rawParts) {
+    const cleaned = part.replace(/^[\s'"“”‘’()]+|[\s'"“”‘’()]+$/g, "").trim();
+    if (!cleaned || !/[A-Za-z0-9\u0900-\u097F]/.test(cleaned)) continue;
+    segments.push({
+      text: cleaned,
+      lang: /[\u0900-\u097F]/.test(cleaned)
+        ? "hi-IN"
+        : normalizeSpeechLang(baseLang),
+    });
+  }
+
+  return segments.length > 0
+    ? segments
+    : [{ text: text.trim(), lang: normalizeSpeechLang(baseLang) }];
 }
 
 export function stopSpeech(): void {
@@ -317,7 +403,8 @@ export interface SpeakResult {
     | "no_voice_for_lang";
   voiceMatched?: boolean;
   voiceName?: string;
-  engine?: "neural" | "browser";
+  engine?: "local_os" | "browser";
+  installInstructions?: string;
 }
 
 function speakWithBrowserSync(
@@ -327,7 +414,9 @@ function speakWithBrowserSync(
   requestSeq: number,
   isAuto: boolean,
   onStateChange?: (state: "idle" | "loading" | "playing") => void,
-  onAutoplayBlocked?: () => void
+  onAutoplayBlocked?: () => void,
+  onFinishCallback?: () => void,
+  onFallbackNeeded?: () => void
 ): SpeakResult {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) {
     onStateChange?.("idle");
@@ -387,10 +476,10 @@ function speakWithBrowserSync(
         if (currentSpeechListener === onStateChange) {
           currentSpeechListener = null;
         }
+        onFinishCallback?.();
       };
       utterance.onerror = (ev) => {
         if (activeUtterance === utterance) activeUtterance = null;
-        onStateChange?.("idle");
         if (currentSpeechListener === onStateChange) {
           currentSpeechListener = null;
         }
@@ -398,8 +487,23 @@ function speakWithBrowserSync(
           isAuto &&
           (ev.error === "not-allowed" || ev.error === "audio-busy")
         ) {
+          onStateChange?.("idle");
           onAutoplayBlocked?.();
+          onFinishCallback?.();
+          return;
         }
+        if (
+          onFallbackNeeded &&
+          ev.error !== "interrupted" &&
+          ev.error !== "canceled" &&
+          requestSeq === speechRequestSeq
+        ) {
+          onFallbackNeeded();
+          onFinishCallback?.();
+          return;
+        }
+        onStateChange?.("idle");
+        onFinishCallback?.();
       };
 
       onStateChange?.("playing");
@@ -445,7 +549,8 @@ function playBlobUrl(
   requestSeq: number,
   isAuto: boolean,
   onStateChange?: (state: "idle" | "loading" | "playing") => void,
-  onAutoplayBlocked?: () => void
+  onAutoplayBlocked?: () => void,
+  waitForEnd = false
 ): Promise<SpeakResult> {
   return new Promise((resolve) => {
     if (requestSeq !== speechRequestSeq) {
@@ -456,28 +561,47 @@ function playBlobUrl(
     const audio = new Audio(blobUrl);
     activeAudioElement = audio;
     currentSpeechListener = onStateChange || null;
+    let resolved = false;
+
+    const finalizePlay = (res: SpeakResult) => {
+      if (!resolved) {
+        resolved = true;
+        resolve(res);
+      }
+    };
 
     audio.onended = () => {
       if (activeAudioElement === audio) activeAudioElement = null;
       onStateChange?.("idle");
       if (currentSpeechListener === onStateChange) currentSpeechListener = null;
+      if (waitForEnd) {
+        finalizePlay({
+          started: true,
+          voiceMatched: true,
+          voiceName: cloudVoicesByLang[lang] || cloudEnglishVoiceName,
+          engine: "local_os",
+        });
+      }
     };
     audio.onerror = () => {
       if (activeAudioElement === audio) activeAudioElement = null;
       onStateChange?.("idle");
       if (currentSpeechListener === onStateChange) currentSpeechListener = null;
+      finalizePlay({ started: false, reason: "unsupported" });
     };
 
     onStateChange?.("playing");
     audio
       .play()
       .then(() => {
-        resolve({
-          started: true,
-          voiceMatched: true,
-          voiceName: cloudVoicesByLang[lang] || cloudEnglishVoiceName,
-          engine: "neural",
-        });
+        if (!waitForEnd) {
+          finalizePlay({
+            started: true,
+            voiceMatched: true,
+            voiceName: cloudVoicesByLang[lang] || cloudEnglishVoiceName,
+            engine: "local_os",
+          });
+        }
       })
       .catch((err) => {
         if (activeAudioElement === audio) activeAudioElement = null;
@@ -487,12 +611,223 @@ function playBlobUrl(
           (err instanceof DOMException && err.name === "NotAllowedError");
         if (isBlocked) {
           onAutoplayBlocked?.();
-          resolve({ started: false, reason: "autoplay_blocked" });
+          finalizePlay({ started: false, reason: "autoplay_blocked" });
         } else {
-          resolve({ started: false, reason: "unsupported" });
+          finalizePlay({ started: false, reason: "unsupported" });
         }
       });
   });
+}
+
+async function speakViaFreeBackend(
+  cleanText: string,
+  normLang: string,
+  speed: SpeechSpeed,
+  mySeq: number,
+  isAuto: boolean,
+  waitForEnd: boolean,
+  onStateChange?: (state: "idle" | "loading" | "playing") => void,
+  onAutoplayBlocked?: () => void
+): Promise<SpeakResult> {
+  const cacheKey = `${normLang}:${speed}:${cleanText}`;
+  const cachedBlobUrl = clientAudioCache.get(cacheKey);
+  if (cachedBlobUrl) {
+    return playBlobUrl(
+      cachedBlobUrl,
+      normLang,
+      mySeq,
+      isAuto,
+      onStateChange,
+      onAutoplayBlocked,
+      waitForEnd
+    );
+  }
+
+  let installInstructions =
+    normLang === "hi-IN"
+      ? backendInstallInstructions || DEFAULT_HINDI_INSTALL_INSTRUCTIONS
+      : undefined;
+
+  if (cloudTtsConfigured !== false) {
+    try {
+      onStateChange?.("loading");
+      const resp = await fetch(`${API_BASE_URL}/api/tts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: cleanText, lang: normLang, speed }),
+      });
+
+      if (mySeq !== speechRequestSeq) {
+        onStateChange?.("idle");
+        return { started: false, reason: "cancelled" };
+      }
+
+      if (resp.ok) {
+        cloudTtsConfigured = true;
+        const voiceHeader = resp.headers.get("x-tts-voice");
+        if (voiceHeader) {
+          cloudVoicesByLang[normLang] = voiceHeader;
+        }
+        const blob = await resp.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        clientAudioCache.set(cacheKey, blobUrl);
+        return playBlobUrl(
+          blobUrl,
+          normLang,
+          mySeq,
+          isAuto,
+          onStateChange,
+          onAutoplayBlocked,
+          waitForEnd
+        );
+      }
+
+      if (resp.status === 503) {
+        try {
+          const errJson = await resp.json();
+          if (errJson?.detail?.install_instructions) {
+            installInstructions = errJson.detail.install_instructions;
+            backendInstallInstructions = installInstructions ?? null;
+          }
+        } catch {
+          // Ignore parse errors
+        }
+      }
+    } catch {
+      // Backend unreachable
+    }
+  }
+
+  onStateChange?.("idle");
+  return {
+    started: false,
+    reason: normLang === "en-GB" ? "unsupported" : "no_voice_for_lang",
+    voiceMatched: false,
+    installInstructions,
+  };
+}
+
+async function speakSingleSegment(
+  cleanText: string,
+  normLang: string,
+  speed: SpeechSpeed,
+  mySeq: number,
+  isAuto: boolean,
+  waitForEnd: boolean,
+  onStateChange?: (state: "idle" | "loading" | "playing") => void,
+  onAutoplayBlocked?: () => void
+): Promise<SpeakResult> {
+  const cacheKey = `${normLang}:${speed}:${cleanText}`;
+  const cachedBlobUrl = clientAudioCache.get(cacheKey);
+  if (cachedBlobUrl) {
+    return playBlobUrl(
+      cachedBlobUrl,
+      normLang,
+      mySeq,
+      isAuto,
+      onStateChange,
+      onAutoplayBlocked,
+      waitForEnd
+    );
+  }
+
+  // 1. Check browser SpeechSynthesis voices first
+  const browserVoice = findBestBrowserVoice(normLang);
+  const canTryBrowserFirst =
+    typeof window !== "undefined" &&
+    "speechSynthesis" in window &&
+    browserVoice !== null &&
+    (normLang === "en-GB" ||
+      browserVoice.localService ||
+      cloudTtsConfigured === false);
+
+  if (canTryBrowserFirst) {
+    if (!waitForEnd) {
+      const syncRes = speakWithBrowserSync(
+        cleanText,
+        normLang,
+        speed,
+        mySeq,
+        isAuto,
+        onStateChange,
+        onAutoplayBlocked,
+        undefined,
+        () => {
+          void speakViaFreeBackend(
+            cleanText,
+            normLang,
+            speed,
+            mySeq,
+            false,
+            false,
+            onStateChange,
+            onAutoplayBlocked
+          );
+        }
+      );
+      if (syncRes.started) return syncRes;
+    } else {
+      const waitedRes = await new Promise<SpeakResult>((resolve) => {
+        let settled = false;
+        let fellBack = false;
+        const syncRes = speakWithBrowserSync(
+          cleanText,
+          normLang,
+          speed,
+          mySeq,
+          isAuto,
+          onStateChange,
+          onAutoplayBlocked,
+          () => {
+            if (!fellBack && !settled) {
+              settled = true;
+              resolve(syncRes);
+            }
+          },
+          () => {
+            fellBack = true;
+            speakViaFreeBackend(
+              cleanText,
+              normLang,
+              speed,
+              mySeq,
+              false,
+              true,
+              onStateChange,
+              onAutoplayBlocked
+            ).then((fbRes) => {
+              if (!settled) {
+                settled = true;
+                resolve(fbRes);
+              }
+            });
+          }
+        );
+        if (!syncRes.started && !settled) {
+          settled = true;
+          resolve(syncRes);
+        }
+      });
+      if (waitedRes.started) return waitedRes;
+    }
+  }
+
+  if (mySeq !== speechRequestSeq) {
+    onStateChange?.("idle");
+    return { started: false, reason: "cancelled" };
+  }
+
+  // 2. If browser lacks Hindi (or selected locale) voice, fall back to free local macOS voice via backend
+  return speakViaFreeBackend(
+    cleanText,
+    normLang,
+    speed,
+    mySeq,
+    isAuto,
+    waitForEnd,
+    onStateChange,
+    onAutoplayBlocked
+  );
 }
 
 export function speakText(
@@ -502,6 +837,7 @@ export function speakText(
     speed?: SpeechSpeed;
     spokenAudioEnabled?: boolean;
     isAuto?: boolean;
+    mixedTargetLang?: string;
     onStateChange?: (state: "idle" | "loading" | "playing") => void;
     onAutoplayBlocked?: () => void;
   }
@@ -522,13 +858,54 @@ export function speakText(
 
   stopSpeech();
   const mySeq = speechRequestSeq;
+  const speed = options.speed || settings.speechSpeed;
+  const isAuto = Boolean(options.isAuto);
+
+  // If mixed-script prose (e.g. English tip/explanation containing Devanagari words),
+  // speak each segment in its exact native voice sequentially.
+  if (
+    options.mixedTargetLang ||
+    (/[\u0900-\u097F]/.test(cleanText) && /[A-Za-z]/.test(cleanText))
+  ) {
+    const segments = splitMixedTextSegments(cleanText, options.lang);
+    if (segments.length > 1) {
+      return (async () => {
+        let lastResult: SpeakResult = { started: false, reason: "empty" };
+        for (let idx = 0; idx < segments.length; idx++) {
+          if (mySeq !== speechRequestSeq) {
+            options.onStateChange?.("idle");
+            return { started: false, reason: "cancelled" as const };
+          }
+          const seg = segments[idx];
+          const isLast = idx === segments.length - 1;
+          lastResult = await speakSingleSegment(
+            seg.text,
+            seg.lang,
+            speed,
+            mySeq,
+            isAuto && idx === 0,
+            !isLast,
+            (st) => {
+              if (mySeq !== speechRequestSeq) return;
+              if (st === "idle" && !isLast) return;
+              options.onStateChange?.(st);
+            },
+            options.onAutoplayBlocked
+          );
+          if (!lastResult.started && lastResult.reason !== "no_voice_for_lang") {
+            break;
+          }
+        }
+        return lastResult;
+      })();
+    }
+  }
+
   // Never read Devanagari Hindi characters with an English voice
   const normLang = /[\u0900-\u097F]/.test(cleanText)
     ? "hi-IN"
     : normalizeSpeechLang(options.lang);
-  const speed = options.speed || settings.speechSpeed;
   const cacheKey = `${normLang}:${speed}:${cleanText}`;
-  const isAuto = Boolean(options.isAuto);
 
   // 1. Instant client audio replay if already cached
   const cachedBlobUrl = clientAudioCache.get(cacheKey);
@@ -543,72 +920,56 @@ export function speakText(
     );
   }
 
-  // 2. If backend TTS is known to be unavailable, run Web Speech SYNCHRONOUSLY
-  // inside the click event so Chrome/Safari never lose user gesture activation!
-  if (cloudTtsConfigured === false) {
-    return speakWithBrowserSync(
+  // 2. Check browser SpeechSynthesis voices first!
+  // If browser supports this locale locally, run immediately inside click gesture.
+  const browserVoice = findBestBrowserVoice(normLang);
+  if (
+    typeof window !== "undefined" &&
+    "speechSynthesis" in window &&
+    browserVoice !== null &&
+    (normLang === "en-GB" ||
+      browserVoice.localService ||
+      cloudTtsConfigured === false)
+  ) {
+    const syncRes = speakWithBrowserSync(
       cleanText,
       normLang,
       speed,
       mySeq,
       isAuto,
       options.onStateChange,
-      options.onAutoplayBlocked
-    );
-  }
-
-  // 3. Request audio from backend (/api/tts) when configured (or status unknown)
-  return (async () => {
-    try {
-      options.onStateChange?.("loading");
-      const resp = await fetch(`${API_BASE_URL}/api/tts`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: cleanText, lang: normLang, speed }),
-      });
-
-      if (mySeq !== speechRequestSeq) {
-        options.onStateChange?.("idle");
-        return { started: false, reason: "cancelled" as const };
-      }
-
-      if (resp.ok) {
-        cloudTtsConfigured = true;
-        const blob = await resp.blob();
-        const blobUrl = URL.createObjectURL(blob);
-        clientAudioCache.set(cacheKey, blobUrl);
-        return playBlobUrl(
-          blobUrl,
+      options.onAutoplayBlocked,
+      undefined,
+      () => {
+        void speakViaFreeBackend(
+          cleanText,
           normLang,
+          speed,
           mySeq,
-          isAuto,
+          false,
+          false,
           options.onStateChange,
           options.onAutoplayBlocked
         );
       }
-
-      if (resp.status === 503) {
-        cloudTtsConfigured = false;
-      }
-    } catch {
-      cloudTtsConfigured = false;
-    }
-
-    if (mySeq !== speechRequestSeq) {
-      options.onStateChange?.("idle");
-      return { started: false, reason: "cancelled" as const };
-    }
-
-    return speakWithBrowserSync(
-      cleanText,
-      normLang,
-      speed,
-      mySeq,
-      isAuto,
-      options.onStateChange,
-      options.onAutoplayBlocked
     );
-  })();
+    if (syncRes.started) {
+      return syncRes;
+    }
+  }
+
+  // 3. Browser has no genuine voice for this language (e.g. hi-IN missing in Chrome):
+  // use free local macOS voice (Lekha hi-IN) through the backend without ever falling back to English!
+  return speakViaFreeBackend(
+    cleanText,
+    normLang,
+    speed,
+    mySeq,
+    isAuto,
+    false,
+    options.onStateChange,
+    options.onAutoplayBlocked
+  );
 }
 
 export function playSfx(kind: SfxKind, enabledOverride?: boolean): void {

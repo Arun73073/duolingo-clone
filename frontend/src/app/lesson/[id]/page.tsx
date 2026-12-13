@@ -20,10 +20,10 @@ import {
   detectExerciseSpeechLang,
   detectOptionSpeechLang,
   formatBlankForSpeech,
-  getBestBrowserVoiceName,
   mapCourseCodeToSpeechLang,
   playSfx,
   refreshCloudTtsStatus,
+  resolveSpeechLang,
   saveSoundSettingsLocally,
   SpeechSpeed,
   speakText,
@@ -153,15 +153,16 @@ function LessonPlayerContent() {
       applyProfileAudioPrefs(profile);
       setCloudTtsConfigured(ttsInfo.configured);
       setTtsEngineLabel(
-        ttsInfo.configured
-          ? `${ttsInfo.providerLabel} (${ttsInfo.englishVoice})`
-          : `Browser en-GB Fallback (${
-              getBestBrowserVoiceName("en-GB") || ttsInfo.englishVoice
-            })`
+        ttsInfo.hindiAvailable
+          ? `Free Voice (${ttsInfo.englishVoice} • ${ttsInfo.hindiVoice || "hi-IN"})`
+          : `Browser Only (${ttsInfo.englishVoice} • No hi-IN installed)`
       );
 
       const started = await startLesson(lessonId);
       setLessonData(started);
+      if (started.course_language_code) {
+        setCourseLangCode(started.course_language_code);
+      }
       setHearts(started.hearts);
       setMaxHearts(started.max_hearts);
       setCurrentIndex(0);
@@ -189,17 +190,18 @@ function LessonPlayerContent() {
         applyProfileAudioPrefs(profile);
         setCloudTtsConfigured(ttsInfo.configured);
         setTtsEngineLabel(
-          ttsInfo.configured
-            ? `${ttsInfo.providerLabel} (${ttsInfo.englishVoice})`
-            : `Browser en-GB Fallback (${
-                getBestBrowserVoiceName("en-GB") || ttsInfo.englishVoice
-              })`
+          ttsInfo.hindiAvailable
+            ? `Free Voice (${ttsInfo.englishVoice} • ${ttsInfo.hindiVoice || "hi-IN"})`
+            : `Browser Only (${ttsInfo.englishVoice} • No hi-IN installed)`
         );
         return startLesson(lessonId);
       })
       .then((started) => {
         if (!active || !started) return;
         setLessonData(started);
+        if (started.course_language_code) {
+          setCourseLangCode(started.course_language_code);
+        }
         setHearts(started.hearts);
         setMaxHearts(started.max_hearts);
         setCurrentIndex(0);
@@ -238,18 +240,24 @@ function LessonPlayerContent() {
     if (!spokenAudio || !autoPronounce) return;
     if (currentExercise.exercise_type === "match_pairs") return;
 
+    const targetLocale =
+      lessonData?.target_locale || mapCourseCodeToSpeechLang(courseLangCode);
     const rawText = currentExercise.question_text || currentExercise.prompt;
-    const textToSpeak = formatBlankForSpeech(
-      rawText,
-      mapCourseCodeToSpeechLang(courseLangCode)
-    );
+    const textToSpeak = formatBlankForSpeech(rawText, targetLocale);
 
     if (!textToSpeak.trim()) return;
 
-    const lang = detectExerciseSpeechLang(
+    const explicitQuestionLang = currentExercise.question_text
+      ? currentExercise.question_lang
+      : currentExercise.prompt_lang;
+    const lang = resolveSpeechLang(
       textToSpeak,
-      courseLangCode,
-      currentExercise.prompt
+      explicitQuestionLang,
+      detectExerciseSpeechLang(
+        textToSpeak,
+        courseLangCode,
+        currentExercise.prompt
+      )
     );
 
     const timer = setTimeout(() => {
@@ -258,6 +266,7 @@ function LessonPlayerContent() {
         speed: speechSpeed,
         spokenAudioEnabled: spokenAudio,
         isAuto: true,
+        mixedTargetLang: targetLocale,
         onAutoplayBlocked: () => setAutoplayBlocked(true),
       });
     }, 200);
@@ -272,6 +281,7 @@ function LessonPlayerContent() {
     autoPronounce,
     speechSpeed,
     courseLangCode,
+    lessonData?.target_locale,
   ]);
 
   function persistAudioPrefs(next: {
@@ -437,14 +447,22 @@ function LessonPlayerContent() {
     }
   }
 
-  function onTapLeftPair(item: string) {
+  function onTapLeftPair(item: string, idx: number) {
     if (matchedPairs[item] || wrongPairFlash) return;
     if (spokenAudio) {
       setAutoplayBlocked(false);
+      const pairLangs =
+        currentExercise?.options_lang &&
+        !Array.isArray(currentExercise.options_lang)
+          ? currentExercise.options_lang.left
+          : undefined;
+      const lang = resolveSpeechLang(
+        item,
+        pairLangs?.[idx],
+        mapCourseCodeToSpeechLang(courseLangCode)
+      );
       speakText(item, {
-        lang: /[\u0900-\u097F]/.test(item)
-          ? "hi-IN"
-          : mapCourseCodeToSpeechLang(courseLangCode),
+        lang,
         speed: speechSpeed,
         spokenAudioEnabled: spokenAudio,
       });
@@ -455,13 +473,19 @@ function LessonPlayerContent() {
     }
   }
 
-  function onTapRightPair(item: string) {
+  function onTapRightPair(item: string, idx: number) {
     const alreadyUsed = Object.values(matchedPairs).includes(item);
     if (alreadyUsed || wrongPairFlash) return;
     if (spokenAudio) {
       setAutoplayBlocked(false);
+      const pairLangs =
+        currentExercise?.options_lang &&
+        !Array.isArray(currentExercise.options_lang)
+          ? currentExercise.options_lang.right
+          : undefined;
+      const lang = resolveSpeechLang(item, pairLangs?.[idx], "en-GB");
       speakText(item, {
-        lang: /[\u0900-\u097F]/.test(item) ? "hi-IN" : "en-GB",
+        lang,
         speed: speechSpeed,
         spokenAudioEnabled: spokenAudio,
       });
@@ -678,20 +702,27 @@ function LessonPlayerContent() {
         )
       : 0;
 
+  const targetCourseSpeechLang =
+    lessonData?.target_locale || mapCourseCodeToSpeechLang(courseLangCode);
   const questionSpeechText = currentExercise?.question_text
     ? formatBlankForSpeech(
         currentExercise.question_text,
-        mapCourseCodeToSpeechLang(courseLangCode)
+        targetCourseSpeechLang
       )
     : "";
   const questionSpeechLang = currentExercise
-    ? detectExerciseSpeechLang(
+    ? resolveSpeechLang(
         questionSpeechText || currentExercise.prompt,
-        courseLangCode,
-        currentExercise.prompt
+        currentExercise.question_text
+          ? currentExercise.question_lang
+          : currentExercise.prompt_lang,
+        detectExerciseSpeechLang(
+          questionSpeechText || currentExercise.prompt,
+          courseLangCode,
+          currentExercise.prompt
+        )
       )
     : "en-GB";
-  const targetCourseSpeechLang = mapCourseCodeToSpeechLang(courseLangCode);
 
   return (
     <div className="flex min-h-screen flex-col bg-[var(--bg-page)] text-[var(--text-primary)]">
@@ -848,9 +879,20 @@ function LessonPlayerContent() {
 
         {/* Voice Engine Notice */}
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-[var(--text-secondary)]">
-          <span>
-            {lessonData?.skill_title} • {lessonData?.lesson_title}
-          </span>
+          <div className="flex items-center gap-2">
+            <span>
+              {lessonData?.skill_title} • {lessonData?.lesson_title}
+            </span>
+            {lessonData && (
+              <SpeakerButton
+                text={`${lessonData.skill_title}. ${lessonData.lesson_title}`}
+                lang="en-GB"
+                spokenAudioEnabled={spokenAudio}
+                speechSpeed={speechSpeed}
+                size="sm"
+              />
+            )}
+          </div>
           <span
             className={`rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ${
               cloudTtsConfigured
@@ -859,8 +901,8 @@ function LessonPlayerContent() {
             }`}
             title={
               cloudTtsConfigured
-                ? "Neural cloud audio active"
-                : "Add AZURE_SPEECH_KEY & AZURE_SPEECH_REGION in backend/.env for neural en-GB-SoniaNeural"
+                ? "100% Free browser SpeechSynthesis + local macOS voice (no paid APIs)"
+                : "Free browser Web Speech API active"
             }
           >
             🎙️ {ttsEngineLabel}
@@ -890,7 +932,12 @@ function LessonPlayerContent() {
               </h1>
               <SpeakerButton
                 text={currentExercise.prompt}
-                lang="en-GB"
+                lang={resolveSpeechLang(
+                  currentExercise.prompt,
+                  currentExercise.prompt_lang,
+                  "en-GB"
+                )}
+                mixedTargetLang={targetCourseSpeechLang}
                 spokenAudioEnabled={spokenAudio}
                 speechSpeed={speechSpeed}
               />
@@ -949,10 +996,16 @@ function LessonPlayerContent() {
                     const isWrongSelected =
                       !!feedback && !feedback.is_correct && isSelected;
 
+                    const explicitList = Array.isArray(
+                      currentExercise.options_lang
+                    )
+                      ? currentExercise.options_lang
+                      : undefined;
                     const optionLang = detectOptionSpeechLang(
                       option,
                       questionSpeechLang,
-                      targetCourseSpeechLang
+                      targetCourseSpeechLang,
+                      explicitList?.[idx]
                     );
 
                     const cardClasses = isCorrectCard
@@ -1045,10 +1098,14 @@ function LessonPlayerContent() {
                       {builtSentence && (
                         <SpeakerButton
                           text={builtSentence}
-                          lang={detectOptionSpeechLang(
+                          lang={resolveSpeechLang(
                             builtSentence,
-                            questionSpeechLang,
-                            targetCourseSpeechLang
+                            currentExercise.correct_answer_lang,
+                            detectOptionSpeechLang(
+                              builtSentence,
+                              questionSpeechLang,
+                              targetCourseSpeechLang
+                            )
                           )}
                           spokenAudioEnabled={spokenAudio}
                           speechSpeed={speechSpeed}
@@ -1060,6 +1117,11 @@ function LessonPlayerContent() {
                     <div className="mt-6 flex flex-wrap justify-center gap-2.5">
                       {bank.map((word, idx) => {
                         const isUsed = selectedWordIndices.includes(idx);
+                        const explicitBankLangs = Array.isArray(
+                          currentExercise.options_lang
+                        )
+                          ? currentExercise.options_lang
+                          : undefined;
                         return (
                           <button
                             key={`bank-${idx}-${word}`}
@@ -1072,7 +1134,8 @@ function LessonPlayerContent() {
                                   lang: detectOptionSpeechLang(
                                     word,
                                     questionSpeechLang,
-                                    targetCourseSpeechLang
+                                    targetCourseSpeechLang,
+                                    explicitBankLangs?.[idx]
                                   ),
                                   speed: speechSpeed,
                                   spokenAudioEnabled: spokenAudio,
@@ -1106,7 +1169,7 @@ function LessonPlayerContent() {
                 return (
                   <div className="mt-6 grid grid-cols-2 gap-4">
                     <div className="space-y-3">
-                      {pairData.left.map((item) => {
+                      {pairData.left.map((item, idx) => {
                         const isMatched = !!matchedPairs[item];
                         const isSelected = selectedLeft === item;
                         const isWrong = wrongPairFlash?.left === item;
@@ -1116,8 +1179,8 @@ function LessonPlayerContent() {
                             key={item}
                             type="button"
                             disabled={isMatched || submitting || !!feedback}
-                            onClick={() => onTapLeftPair(item)}
-                            className={`min-h-[60px] w-full rounded-2xl border-2 border-b-4 px-4 py-3 text-center text-base font-extrabold transition ${
+                            onClick={() => onTapLeftPair(item, idx)}
+                            className={`flex min-h-[60px] w-full items-center justify-between gap-2 rounded-2xl border-2 border-b-4 px-4 py-3 text-left text-base font-extrabold transition ${
                               isWrong
                                 ? "animate-shake border-[#FF4B4B] bg-[#FFDFE0] text-[#EA2B2B]"
                                 : isMatched
@@ -1127,14 +1190,17 @@ function LessonPlayerContent() {
                                 : "border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
                             }`}
                           >
-                            {item}
+                            <span>{item}</span>
+                            <span className="text-xs opacity-60" aria-hidden>
+                              🔊
+                            </span>
                           </button>
                         );
                       })}
                     </div>
 
                     <div className="space-y-3">
-                      {pairData.right.map((item) => {
+                      {pairData.right.map((item, idx) => {
                         const isMatched = usedRights.has(item);
                         const isSelected = selectedRight === item;
                         const isWrong = wrongPairFlash?.right === item;
@@ -1144,8 +1210,8 @@ function LessonPlayerContent() {
                             key={item}
                             type="button"
                             disabled={isMatched || submitting || !!feedback}
-                            onClick={() => onTapRightPair(item)}
-                            className={`min-h-[60px] w-full rounded-2xl border-2 border-b-4 px-4 py-3 text-center text-base font-extrabold transition ${
+                            onClick={() => onTapRightPair(item, idx)}
+                            className={`flex min-h-[60px] w-full items-center justify-between gap-2 rounded-2xl border-2 border-b-4 px-4 py-3 text-left text-base font-extrabold transition ${
                               isWrong
                                 ? "animate-shake border-[#FF4B4B] bg-[#FFDFE0] text-[#EA2B2B]"
                                 : isMatched
@@ -1155,7 +1221,10 @@ function LessonPlayerContent() {
                                 : "border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
                             }`}
                           >
-                            {item}
+                            <span>{item}</span>
+                            <span className="text-xs opacity-60" aria-hidden>
+                              🔊
+                            </span>
                           </button>
                         );
                       })}
@@ -1174,9 +1243,16 @@ function LessonPlayerContent() {
                   selectedChoice ||
                   (targetCourseSpeechLang !== "en-GB" ? " , " : "blank");
                 const fullSentence = `${parts[0]}${gapFill}${parts[1] || ""}`;
-                const fullSentenceLang = /[\u0900-\u097F]/.test(fullSentence)
-                  ? "hi-IN"
-                  : targetCourseSpeechLang;
+                const fullSentenceLang = resolveSpeechLang(
+                  fullSentence,
+                  currentExercise.question_lang,
+                  targetCourseSpeechLang
+                );
+                const explicitBlankOpts = Array.isArray(
+                  currentExercise.options_lang
+                )
+                  ? currentExercise.options_lang
+                  : undefined;
                 return (
                   <div className="mt-6">
                     <div className="flex items-center justify-between gap-3 rounded-2xl border-2 border-[var(--border-color)] bg-[var(--bg-subtle)] p-5">
@@ -1240,11 +1316,11 @@ function LessonPlayerContent() {
                               </button>
                               <SpeakerButton
                                 text={opt}
-                                lang={
-                                  /[\u0900-\u097F]/.test(opt)
-                                    ? "hi-IN"
-                                    : targetCourseSpeechLang
-                                }
+                                lang={resolveSpeechLang(
+                                  opt,
+                                  explicitBlankOpts?.[idx],
+                                  targetCourseSpeechLang
+                                )}
                                 spokenAudioEnabled={spokenAudio}
                                 speechSpeed={speechSpeed}
                                 size="sm"
@@ -1285,8 +1361,20 @@ function LessonPlayerContent() {
 
             {/* Revealed Hint Box */}
             {currentExercise.hint && showHint && !feedback && (
-              <div className="mt-4 animate-pop-in rounded-2xl border-2 border-[#FFC800] bg-[#FFC800]/15 px-4 py-2.5 text-xs font-extrabold text-[#CC8B00]">
-                💡 Hint: {currentExercise.hint}
+              <div className="mt-4 flex animate-pop-in items-center justify-between gap-3 rounded-2xl border-2 border-[#FFC800] bg-[#FFC800]/15 px-4 py-2.5 text-xs font-extrabold text-[#CC8B00]">
+                <span>💡 Hint: {currentExercise.hint}</span>
+                <SpeakerButton
+                  text={currentExercise.hint}
+                  lang={resolveSpeechLang(
+                    currentExercise.hint,
+                    currentExercise.hint_lang,
+                    "en-GB"
+                  )}
+                  mixedTargetLang={targetCourseSpeechLang}
+                  spokenAudioEnabled={spokenAudio}
+                  speechSpeed={speechSpeed}
+                  size="sm"
+                />
               </div>
             )}
           </div>
@@ -1365,13 +1453,13 @@ function LessonPlayerContent() {
                     {typeof feedback.correct_answer === "string" && (
                       <SpeakerButton
                         text={feedback.correct_answer}
-                        lang={
-                          /[\u0900-\u097F]/.test(feedback.correct_answer)
-                            ? "hi-IN"
-                            : questionSpeechLang === "en-GB"
+                        lang={resolveSpeechLang(
+                          feedback.correct_answer,
+                          feedback.correct_answer_lang,
+                          questionSpeechLang === "en-GB"
                             ? targetCourseSpeechLang
                             : "en-GB"
-                        }
+                        )}
                         spokenAudioEnabled={spokenAudio}
                         speechSpeed={speechSpeed}
                         size="sm"
@@ -1379,15 +1467,29 @@ function LessonPlayerContent() {
                     )}
                   </div>
                   {feedback.explanation && (
-                    <p
-                      className={`text-sm font-bold ${
-                        feedback.is_correct
-                          ? "text-[#46A302] dark:text-[#89E219]"
-                          : "text-[#EA2B2B] dark:text-[#FF8C8C]"
-                      }`}
-                    >
-                      {feedback.explanation}
-                    </p>
+                    <div className="mt-1 flex items-center gap-2">
+                      <p
+                        className={`text-sm font-bold ${
+                          feedback.is_correct
+                            ? "text-[#46A302] dark:text-[#89E219]"
+                            : "text-[#EA2B2B] dark:text-[#FF8C8C]"
+                        }`}
+                      >
+                        {feedback.explanation}
+                      </p>
+                      <SpeakerButton
+                        text={feedback.explanation}
+                        lang={resolveSpeechLang(
+                          feedback.explanation,
+                          feedback.explanation_lang,
+                          "en-GB"
+                        )}
+                        mixedTargetLang={targetCourseSpeechLang}
+                        spokenAudioEnabled={spokenAudio}
+                        speechSpeed={speechSpeed}
+                        size="sm"
+                      />
+                    </div>
                   )}
                 </div>
               </div>

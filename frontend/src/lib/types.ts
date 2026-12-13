@@ -51,6 +51,8 @@ export interface Course {
   title: string;
   language_code: string;
   from_language: string;
+  source_locale?: string;
+  target_locale?: string;
   flag_emoji: string;
   description: string | null;
   completed_skills: number;
@@ -128,6 +130,11 @@ export interface ExercisePublic {
   options: string[] | { left: string[]; right: string[] } | null;
   hint: string | null;
   order_index: number;
+  prompt_lang?: string;
+  question_lang?: string;
+  options_lang?: string[] | { left: string[]; right: string[] } | null;
+  correct_answer_lang?: string;
+  hint_lang?: string;
 }
 
 export interface LessonStartResponse {
@@ -135,6 +142,8 @@ export interface LessonStartResponse {
   lesson_id: number;
   lesson_title: string;
   skill_title: string;
+  course_language_code?: string;
+  target_locale?: string;
   xp_reward: number;
   hearts: number;
   max_hearts: number;
@@ -150,7 +159,9 @@ export interface CheckPairResponse {
 export interface SubmitAnswerResponse {
   is_correct: boolean;
   correct_answer: string | Record<string, string>;
+  correct_answer_lang?: string;
   explanation: string | null;
+  explanation_lang?: string;
   hearts_remaining: number;
   out_of_hearts: boolean;
   already_answered: boolean;

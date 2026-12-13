@@ -13,6 +13,11 @@ class ExercisePublicSchema(BaseModel):
     options: Any = None
     hint: Optional[str] = None
     order_index: int
+    prompt_lang: str = "en-GB"
+    question_lang: str = "en-GB"
+    options_lang: Any = None
+    correct_answer_lang: str = "en-GB"
+    hint_lang: str = "en-GB"
 
 
 class LessonStartResponse(BaseModel):
@@ -20,6 +25,8 @@ class LessonStartResponse(BaseModel):
     lesson_id: int
     lesson_title: str
     skill_title: str
+    course_language_code: str = "hi"
+    target_locale: str = "hi-IN"
     xp_reward: int
     hearts: int
     max_hearts: int
@@ -48,7 +55,9 @@ class SubmitAnswerRequest(BaseModel):
 class SubmitAnswerResponse(BaseModel):
     is_correct: bool
     correct_answer: Any
+    correct_answer_lang: str = "en-GB"
     explanation: Optional[str] = None
+    explanation_lang: str = "en-GB"
     hearts_remaining: int
     out_of_hearts: bool
     already_answered: bool = False

@@ -2,6 +2,7 @@
 
 import { useState, useSyncExternalStore } from "react";
 import {
+  DEFAULT_HINDI_INSTALL_INSTRUCTIONS,
   getStoredSoundSettings,
   SpeechSpeed,
   speakText,
@@ -10,6 +11,7 @@ import {
 interface SpeakerButtonProps {
   text: string;
   lang: string;
+  mixedTargetLang?: string;
   spokenAudioEnabled?: boolean;
   speechSpeed?: SpeechSpeed;
   size?: "sm" | "md";
@@ -24,6 +26,7 @@ function emptySubscribe() {
 export function SpeakerButton({
   text,
   lang,
+  mixedTargetLang,
   spokenAudioEnabled,
   speechSpeed,
   size = "md",
@@ -61,14 +64,20 @@ export function SpeakerButton({
       return;
     }
 
-    const handleResult = (res: { started: boolean; reason?: string }) => {
+    const handleResult = (res: {
+      started: boolean;
+      reason?: string;
+      installInstructions?: string;
+    }) => {
       if (res.started) return;
       if (res.reason === "no_voice_for_lang") {
-        setStatusMessage(`No ${lang} voice installed in this browser`);
-        setTimeout(() => setStatusMessage(null), 2600);
+        setStatusMessage(
+          res.installInstructions || DEFAULT_HINDI_INSTALL_INSTRUCTIONS
+        );
+        setTimeout(() => setStatusMessage(null), 5500);
       } else if (res.reason === "unsupported") {
-        setStatusMessage("Speech unavailable in this browser");
-        setTimeout(() => setStatusMessage(null), 2200);
+        setStatusMessage("Audio playback unavailable in this browser.");
+        setTimeout(() => setStatusMessage(null), 2800);
       }
     };
 
@@ -77,6 +86,7 @@ export function SpeakerButton({
       lang,
       speed: speechSpeed,
       spokenAudioEnabled: currentlyAllowed,
+      mixedTargetLang,
       onStateChange: setPlayState,
     });
 
@@ -131,7 +141,7 @@ export function SpeakerButton({
       )}
 
       {statusMessage && (
-        <span className="animate-pop-in absolute left-0 top-12 z-30 whitespace-nowrap rounded-xl border-2 border-[var(--border-color)] bg-[var(--bg-card)] px-3 py-1 text-[11px] font-extrabold text-[var(--text-secondary)] shadow-md">
+        <span className="animate-pop-in absolute left-0 top-12 z-30 w-max max-w-xs rounded-xl border-2 border-[var(--border-color)] bg-[var(--bg-card)] px-3 py-1.5 text-[11px] font-extrabold leading-snug text-[var(--text-secondary)] shadow-md">
           {statusMessage}
         </span>
       )}

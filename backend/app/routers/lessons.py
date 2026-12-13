@@ -31,6 +31,7 @@ from app.services import (
     update_streak_and_daily_activity,
     validate_exercise_answer,
 )
+from app.services.language import course_code_to_locale, resolve_exercise_metadata
 
 router = APIRouter(prefix="/api/lessons", tags=["Lessons"])
 
@@ -94,9 +95,14 @@ def start_lesson(lesson_id: int, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(attempt)
 
+    course = lesson.skill.unit.course if lesson.skill and lesson.skill.unit else None
+    course_language_code = course.language_code if course else "hi"
+    target_locale = course_code_to_locale(course_language_code)
+
     public_exercises: List[ExercisePublicSchema] = []
     for ex in exercises:
         parsed_options = json.loads(ex.options_json) if ex.options_json else None
+        lang_meta = resolve_exercise_metadata(ex, target_locale)
         public_exercises.append(
             ExercisePublicSchema(
                 id=ex.id,
@@ -106,6 +112,11 @@ def start_lesson(lesson_id: int, db: Session = Depends(get_db)):
                 options=parsed_options,
                 hint=ex.hint,
                 order_index=ex.order_index,
+                prompt_lang=lang_meta["prompt_lang"],
+                question_lang=lang_meta["question_lang"],
+                options_lang=lang_meta["options_lang"],
+                correct_answer_lang=lang_meta["correct_answer_lang"],
+                hint_lang=lang_meta["hint_lang"],
             )
         )
 
@@ -114,6 +125,8 @@ def start_lesson(lesson_id: int, db: Session = Depends(get_db)):
         lesson_id=lesson.id,
         lesson_title=lesson.title,
         skill_title=lesson.skill.title,
+        course_language_code=course_language_code,
+        target_locale=target_locale,
         xp_reward=lesson.xp_reward,
         hearts=stats.hearts,
         max_hearts=stats.max_hearts,
@@ -214,6 +227,14 @@ def submit_exercise_answer(
     if not exercise:
         raise HTTPException(status_code=404, detail="Exercise not found in this lesson.")
 
+    course = (
+        attempt.lesson.skill.unit.course
+        if attempt.lesson and attempt.lesson.skill and attempt.lesson.skill.unit
+        else None
+    )
+    target_locale = course_code_to_locale(course.language_code if course else "hi")
+    lang_meta = resolve_exercise_metadata(exercise, target_locale)
+
     answered_ids = json.loads(attempt.answered_exercise_ids or "[]")
     if exercise.id in answered_ids:
         display_answer = (
@@ -224,7 +245,9 @@ def submit_exercise_answer(
         return SubmitAnswerResponse(
             is_correct=True,
             correct_answer=display_answer,
+            correct_answer_lang=lang_meta["correct_answer_lang"],
             explanation=exercise.explanation,
+            explanation_lang=lang_meta["explanation_lang"],
             hearts_remaining=stats.hearts,
             out_of_hearts=(stats.hearts <= 0),
             already_answered=True,
@@ -248,7 +271,9 @@ def submit_exercise_answer(
     return SubmitAnswerResponse(
         is_correct=is_correct,
         correct_answer=display_answer,
+        correct_answer_lang=lang_meta["correct_answer_lang"],
         explanation=exercise.explanation,
+        explanation_lang=lang_meta["explanation_lang"],
         hearts_remaining=stats.hearts,
         out_of_hearts=(stats.hearts <= 0),
         already_answered=False,

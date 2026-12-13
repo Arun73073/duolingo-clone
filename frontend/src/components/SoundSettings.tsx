@@ -2,7 +2,12 @@
 
 import { useEffect, useState } from "react";
 import { getTtsStatus, TtsStatusResponse } from "@/lib/api";
-import { SpeechSpeed, playSfx } from "@/lib/audioManager";
+import {
+  DEFAULT_HINDI_INSTALL_INSTRUCTIONS,
+  getBestBrowserVoiceName,
+  SpeechSpeed,
+  playSfx,
+} from "@/lib/audioManager";
 import { SpeakerButton } from "./SpeakerButton";
 
 interface SoundSettingsProps {
@@ -36,33 +41,34 @@ export function SoundSettings({
 
   return (
     <div className="space-y-4">
-      {/* Active Voice Status Card */}
+      {/* Active Free Voice Status Card */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-[var(--border-color)] bg-[var(--bg-subtle)] p-3.5">
-        <div>
+        <div className="min-w-0 flex-1">
           <p className="text-xs font-black uppercase tracking-wider text-[var(--text-secondary)]">
-            Active Pronunciation Voices (en-GB &amp; hi-IN)
+            Free Voice Engine (en-GB &amp; hi-IN)
           </p>
           <p className="mt-0.5 text-sm font-extrabold text-[var(--text-primary)]">
             {ttsStatus
-              ? `${ttsStatus.provider_label} • EN: ${ttsStatus.english_voice}${
-                  ttsStatus.hindi_voice || ttsStatus.voices?.["hi-IN"]
-                    ? ` • HI: ${ttsStatus.hindi_voice || ttsStatus.voices["hi-IN"]}`
+              ? `${ttsStatus.provider_label} • EN: ${
+                  getBestBrowserVoiceName("en-GB") || ttsStatus.english_voice
+                }${
+                  ttsStatus.hindi_voice || getBestBrowserVoiceName("hi-IN")
+                    ? ` • HI: ${
+                        getBestBrowserVoiceName("hi-IN") || ttsStatus.hindi_voice
+                      }`
                     : ""
                 }`
-              : "Loading voice engine..."}
+              : "Checking free browser & local OS voices..."}
           </p>
-          {ttsStatus && !ttsStatus.configured && (
-            <p className="mt-0.5 text-[11px] font-bold text-[var(--text-secondary)]">
-              Using browser en-GB &amp; hi-IN fallback. Add{" "}
-              <code className="rounded bg-black/10 px-1">AZURE_SPEECH_KEY</code>{" "}
-              &amp;{" "}
-              <code className="rounded bg-black/10 px-1">
-                AZURE_SPEECH_REGION
-              </code>{" "}
-              in <code className="rounded bg-black/10 px-1">backend/.env</code>{" "}
-              for neural studio audio.
-            </p>
-          )}
+          {ttsStatus &&
+            !ttsStatus.hindi_available &&
+            !getBestBrowserVoiceName("hi-IN") && (
+              <div className="mt-2 rounded-xl border border-[#FFC800] bg-[#FFC800]/15 p-2.5 text-[11px] font-bold text-[var(--text-primary)]">
+                ⚠️{" "}
+                {ttsStatus.install_instructions ||
+                  DEFAULT_HINDI_INSTALL_INSTRUCTIONS}
+              </div>
+            )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <SpeakerButton

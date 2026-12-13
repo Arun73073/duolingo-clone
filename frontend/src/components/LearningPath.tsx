@@ -112,6 +112,8 @@ export function LearningPath({
                         isCurrentActive={skill.id === activeSkillId}
                         isSelected={selectedSkillId === skill.id}
                         animationsEnabled={animationsEnabled}
+                        spokenAudioEnabled={spokenAudioEnabled}
+                        speechSpeed={speechSpeed}
                         onToggleSelect={() =>
                           onSelectSkill(
                             selectedSkillId === skill.id ? null : skill.id
